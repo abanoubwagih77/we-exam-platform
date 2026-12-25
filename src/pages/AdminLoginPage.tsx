@@ -1,10 +1,10 @@
-import { AlertTriangle, Loader2, Lock, Mail, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Loader2, Lock, ShieldCheck, User } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { isFirebaseConfigured } from '../lib/firebase'
 import { loginAdmin } from '../services/authService'
 
 export function AdminLoginPage() {
-  const [email, setEmail] = useState('')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -14,7 +14,7 @@ export function AdminLoginPage() {
     setError(null)
     setLoading(true)
     try {
-      await loginAdmin({ email, password })
+      await loginAdmin({ username, password })
     } catch (err) {
       if (err instanceof Error) {
         const msg = err.message
@@ -23,7 +23,7 @@ export function AdminLoginPage() {
           msg.includes('wrong-password') ||
           msg.includes('user-not-found')
         ) {
-          setError('البريد الإلكتروني أو كلمة المرور غير صحيحة.')
+          setError('اسم المستخدم أو كلمة المرور غير صحيحة.')
         } else if (msg.includes('too-many-requests')) {
           setError('محاولات كثيرة خاطئة. انتظر قليلاً ثم حاول مرة أخرى.')
         } else {
@@ -63,20 +63,23 @@ export function AdminLoginPage() {
         ) : (
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>
-              <label htmlFor="adminEmail" className="mb-1.5 block text-sm font-bold text-slate-700">
-                البريد الإلكتروني
+              <label
+                htmlFor="adminUsername"
+                className="mb-1.5 block text-sm font-bold text-slate-700"
+              >
+                اسم المستخدم
               </label>
               <div className="relative">
-                <Mail className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <User className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  id="adminEmail"
-                  type="email"
+                  id="adminUsername"
+                  type="text"
                   dir="ltr"
                   required
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="teacher@example.com"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="admin"
                   className="font-en min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-10 pl-4 text-sm font-medium text-slate-900 outline-none transition focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
                 />
               </div>

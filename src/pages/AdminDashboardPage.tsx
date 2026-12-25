@@ -193,7 +193,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">لوحة تحكم المعلم</h1>
           <p className="mt-1 text-sm text-slate-500">
-            مسجل الدخول كـ <span className="font-bold text-slate-700">{user.email}</span>
+            مسجل الدخول كـ <span className="font-bold text-slate-700">{user.username}</span>
           </p>
         </div>
 

@@ -27,7 +27,7 @@ npm run dev
 
 1. ادخل على [Firebase Console](https://console.firebase.google.com/) وافتح المشروع `we-exam-platform-eg`.
 2. من **Authentication → Sign-in method** فعّل **Email/Password**.
-3. من تبويب **Users** اضغط **Add user** وأضف بريدك الإلكتروني وكلمة المرور الخاصة بك.
+3. من تبويب **Users** اضغط **Add user** وأضف البريد الداخلي لحساب الأدمن (تسجيل الدخول في الموقع يطلب اسم المستخدم فقط، حيث يتحوّل `admin` تلقائياً إلى `admin@we-exam-platform.app`).
 4. من **Firestore Database** تأكد من تفعيل قاعدة البيانات ونشر [`firestore.rules`](./firestore.rules).
 
 ---
