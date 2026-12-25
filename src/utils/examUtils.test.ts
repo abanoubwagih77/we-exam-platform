@@ -262,13 +262,72 @@ describe('parseBulkQuestionsJson', () => {
         .error
     ).toBeTruthy()
   })
+
+  it('parses and grades match questions with full, partial, and empty credit', () => {
+    const raw = JSON.stringify([
+      {
+        type: 'match',
+        prompt: 'Match HTML tags',
+        pairs: [
+          { left: '<h1>', right: 'Heading' },
+          { left: '<a>', right: 'Link' },
+          { left: '<img>', right: 'Image' },
+          { left: '<p>', right: 'Paragraph' },
+        ],
+      },
+    ])
+    const parsed = parseBulkQuestionsJson(raw)
+    expect(parsed.error).toBeUndefined()
+    expect(parsed.questions[0].type).toBe('match')
+    expect(parsed.questions[0].points).toBe(4)
+
+    const prepared = prepareExamQuestions(makeExam(parsed.questions))
+    const q = prepared[0]
+    expect(q.shuffledRightOptions).toHaveLength(4)
+
+    const [p1, p2, p3, p4] = q.pairs!
+    const full = gradeQuestion(q, {
+      matchSelections: {
+        [p1.id]: p1.right,
+        [p2.id]: p2.right,
+        [p3.id]: p3.right,
+        [p4.id]: p4.right,
+      },
+      timedOut: false,
+      timeSpentSeconds: 20,
+    })
+    expect(full.isCorrect).toBe(true)
+    expect(full.pointsEarned).toBe(4)
+
+    const partial = gradeQuestion(q, {
+      matchSelections: {
+        [p1.id]: p1.right,
+        [p2.id]: p2.right,
+        [p3.id]: 'Wrong',
+        [p4.id]: '',
+      },
+      timedOut: false,
+      timeSpentSeconds: 20,
+    })
+    expect(partial.isCorrect).toBe(false)
+    expect(partial.pointsEarned).toBe(2)
+
+    const empty = gradeQuestion(q, {
+      matchSelections: {},
+      timedOut: true,
+      timeSpentSeconds: 0,
+    })
+    expect(empty.isCorrect).toBe(false)
+    expect(empty.pointsEarned).toBe(0)
+  })
 })
 
 describe('helpers', () => {
-  it('formats seconds as MM:SS', () => {
+  it('formats seconds as MM:SS and HH:MM:SS for >= 1 hour', () => {
     expect(formatSeconds(0)).toBe('00:00')
     expect(formatSeconds(7)).toBe('00:07')
     expect(formatSeconds(125)).toBe('02:05')
+    expect(formatSeconds(5400)).toBe('01:30:00')
   })
 
   it('strips undefined values recursively', () => {

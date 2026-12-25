@@ -1,10 +1,12 @@
 import type {
   Exam,
+  MatchPair,
   Question,
   QuestionOption,
   QuestionType,
   StudentAnswerRecord,
   Submission,
+  TimerMode,
 } from '../types/exam'
 
 export const TRUE_OPTION_ID = 'opt-true'
@@ -24,6 +26,10 @@ export function generateId(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+export function roundPoints(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
 export function shuffleArray<T>(arr: T[]): T[] {
   const result = [...arr]
   for (let i = result.length - 1; i > 0; i--) {
@@ -35,11 +41,26 @@ export function shuffleArray<T>(arr: T[]): T[] {
   return result
 }
 
+export function getExamTimerMode(exam: Pick<Exam, 'timerMode'>): TimerMode {
+  return exam.timerMode ?? 'question'
+}
+
+export function getExamDurationLabel(
+  exam: Pick<Exam, 'timerMode' | 'examDurationMinutes' | 'defaultQuestionTimerSeconds'>
+): string {
+  if (getExamTimerMode(exam) === 'exam') {
+    const mins = Math.max(1, Math.round(exam.examDurationMinutes || 90))
+    return `${mins} دقيقة`
+  }
+  return `${Math.max(5, Math.round(exam.defaultQuestionTimerSeconds || 60))}ث / سؤال`
+}
+
 export function prepareExamQuestions(exam: Exam): Question[] {
   const cloned = exam.questions.map((q) => {
     const base: Question = {
       ...q,
       options: q.options ? q.options.map((opt) => ({ ...opt })) : undefined,
+      pairs: q.pairs ? q.pairs.map((p) => ({ ...p })) : undefined,
       acceptedAnswers: q.acceptedAnswers ? [...q.acceptedAnswers] : undefined,
     }
     if (
@@ -49,6 +70,12 @@ export function prepareExamQuestions(exam: Exam): Question[] {
       base.options.length > 1
     ) {
       base.options = shuffleArray(base.options)
+    }
+    if (base.type === 'match' && base.pairs && base.pairs.length > 0) {
+      if (exam.shuffleOptions && base.pairs.length > 1) {
+        base.pairs = shuffleArray(base.pairs)
+      }
+      base.shuffledRightOptions = shuffleArray(base.pairs.map((p) => p.right))
     }
     return base
   })
@@ -65,27 +92,44 @@ export function gradeQuestion(
   input: {
     selectedOptionId?: string | null
     textAnswer?: string
+    matchSelections?: Record<string, string>
     timedOut: boolean
     timeSpentSeconds: number
   }
 ): StudentAnswerRecord {
   const selectedOptionId = input.selectedOptionId ?? null
   const textAnswer = (input.textAnswer ?? '').trim()
+  const matchSelections = input.matchSelections ? { ...input.matchSelections } : undefined
+  const pointsPossible = Math.max(0, Number(question.points) || 0)
+
   let isCorrect = false
+  let pointsEarned = 0
 
   if (question.type === 'complete') {
     const normalizedInput = normalizeAnswerText(textAnswer)
     const accepted = (question.acceptedAnswers ?? []).map(normalizeAnswerText).filter(Boolean)
     isCorrect = normalizedInput.length > 0 && accepted.includes(normalizedInput)
+    pointsEarned = isCorrect ? pointsPossible : 0
+  } else if (question.type === 'match') {
+    const pairs = question.pairs ?? []
+    if (pairs.length > 0) {
+      let matched = 0
+      for (const pair of pairs) {
+        const chosen = (matchSelections?.[pair.id] ?? '').trim()
+        if (chosen && normalizeAnswerText(chosen) === normalizeAnswerText(pair.right)) {
+          matched += 1
+        }
+      }
+      isCorrect = matched === pairs.length
+      pointsEarned = roundPoints((matched / pairs.length) * pointsPossible)
+    }
   } else {
     isCorrect =
       Boolean(selectedOptionId) &&
       Boolean(question.correctOptionId) &&
       selectedOptionId === question.correctOptionId
+    pointsEarned = isCorrect ? pointsPossible : 0
   }
-
-  const pointsPossible = Math.max(0, Number(question.points) || 0)
-  const pointsEarned = isCorrect ? pointsPossible : 0
 
   return {
     questionId: question.id,
@@ -94,10 +138,12 @@ export function gradeQuestion(
     code: question.code,
     options: question.options ? question.options.map((opt) => ({ ...opt })) : undefined,
     correctOptionId: question.correctOptionId,
+    pairs: question.pairs ? question.pairs.map((p) => ({ ...p })) : undefined,
     acceptedAnswers: question.acceptedAnswers ? [...question.acceptedAnswers] : undefined,
     explanation: question.explanation,
     selectedOptionId,
     textAnswer,
+    ...(question.type === 'match' ? { matchSelections: matchSelections ?? {} } : {}),
     isCorrect,
     timedOut: input.timedOut,
     pointsPossible,
@@ -106,11 +152,22 @@ export function gradeQuestion(
   }
 }
 
+export function isRecordUnanswered(ans: StudentAnswerRecord): boolean {
+  if (ans.questionType === 'complete') {
+    return ans.textAnswer.trim().length === 0
+  }
+  if (ans.questionType === 'match') {
+    return Object.values(ans.matchSelections ?? {}).filter((v) => v.trim().length > 0).length === 0
+  }
+  return !ans.selectedOptionId
+}
+
 export function buildSubmission(
   exam: Exam,
   studentName: string,
   studentClass: string | undefined,
-  answers: StudentAnswerRecord[]
+  answers: StudentAnswerRecord[],
+  overrideTotalTimeSeconds?: number
 ): Omit<Submission, 'id'> {
   let totalPoints = 0
   let earnedPoints = 0
@@ -124,10 +181,7 @@ export function buildSubmission(
     earnedPoints += ans.pointsEarned
     totalTimeSeconds += ans.timeSpentSeconds
 
-    const isUnanswered =
-      ans.questionType === 'complete' ? ans.textAnswer.trim().length === 0 : !ans.selectedOptionId
-
-    if (isUnanswered) {
+    if (isRecordUnanswered(ans)) {
       unansweredCount += 1
     } else if (ans.isCorrect) {
       correctCount += 1
@@ -136,6 +190,8 @@ export function buildSubmission(
     }
   }
 
+  totalPoints = roundPoints(totalPoints)
+  earnedPoints = roundPoints(earnedPoints)
   const percentage = totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0
   const trimmedClass = studentClass?.trim()
 
@@ -151,16 +207,22 @@ export function buildSubmission(
     correctCount,
     wrongCount,
     unansweredCount,
-    totalTimeSeconds,
+    totalTimeSeconds:
+      typeof overrideTotalTimeSeconds === 'number'
+        ? Math.max(0, Math.round(overrideTotalTimeSeconds))
+        : totalTimeSeconds,
     submittedAt: Date.now(),
   }
 }
 
 export function getExamTotalPoints(exam: Pick<Exam, 'questions'>): number {
-  return exam.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0)
+  return roundPoints(exam.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0))
 }
 
-export function getQuestionTimerSeconds(exam: Pick<Exam, 'defaultQuestionTimerSeconds'>, question: Question): number {
+export function getQuestionTimerSeconds(
+  exam: Pick<Exam, 'defaultQuestionTimerSeconds'>,
+  question: Question
+): number {
   if (typeof question.timerSeconds === 'number' && question.timerSeconds >= 5) {
     return Math.round(question.timerSeconds)
   }
@@ -169,8 +231,12 @@ export function getQuestionTimerSeconds(exam: Pick<Exam, 'defaultQuestionTimerSe
 
 export function formatSeconds(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds))
-  const mins = Math.floor(safe / 60)
+  const hours = Math.floor(safe / 3600)
+  const mins = Math.floor((safe % 3600) / 60)
   const secs = safe % 60
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
@@ -251,13 +317,14 @@ export function stripUndefined<T>(obj: T): T {
   return obj
 }
 
-const VALID_TYPES: QuestionType[] = ['mcq', 'true_false', 'essay_mcq', 'complete']
+const VALID_TYPES: QuestionType[] = ['mcq', 'true_false', 'essay_mcq', 'match', 'complete']
 
 interface RawImportedQuestion {
   type?: string
   prompt?: string
   code?: string
   options?: Array<string | { id?: string; text?: string }>
+  pairs?: Array<{ id?: string; left?: string; right?: string }>
   correctIndex?: number
   correctAnswer?: string | boolean
   correctOptionId?: string
@@ -279,7 +346,10 @@ export function parseBulkQuestionsJson(rawJson: string): {
   }
 
   if (!Array.isArray(parsed) || parsed.length === 0) {
-    return { questions: [], error: 'يجب أن يكون الملف عبارة عن مصفوفة (Array) تحتوي على سؤال واحد على الأقل.' }
+    return {
+      questions: [],
+      error: 'يجب أن يكون الملف عبارة عن مصفوفة (Array) تحتوي على سؤال واحد على الأقل.',
+    }
   }
 
   const normalized: Question[] = []
@@ -296,7 +366,7 @@ export function parseBulkQuestionsJson(rawJson: string): {
     if (!VALID_TYPES.includes(type)) {
       return {
         questions: [],
-        error: `${label}: نوع السؤال "${item.type ?? ''}" غير مدعوم. الأنواع المتاحة: mcq, true_false, essay_mcq, complete.`,
+        error: `${label}: نوع السؤال "${item.type ?? ''}" غير مدعوم. الأنواع المتاحة: mcq, true_false, essay_mcq, match, complete.`,
       }
     }
 
@@ -305,13 +375,10 @@ export function parseBulkQuestionsJson(rawJson: string): {
       return { questions: [], error: `${label}: نص السؤال (prompt) مطلوب.` }
     }
 
-    const points =
-      typeof item.points === 'number' && Number.isFinite(item.points) && item.points > 0
-        ? item.points
-        : 1
-
     const timerSeconds =
-      typeof item.timerSeconds === 'number' && Number.isFinite(item.timerSeconds) && item.timerSeconds >= 5
+      typeof item.timerSeconds === 'number' &&
+      Number.isFinite(item.timerSeconds) &&
+      item.timerSeconds >= 5
         ? Math.round(item.timerSeconds)
         : undefined
 
@@ -320,6 +387,53 @@ export function parseBulkQuestionsJson(rawJson: string): {
       typeof item.explanation === 'string' && item.explanation.trim()
         ? item.explanation.trim()
         : undefined
+
+    if (type === 'match') {
+      if (!Array.isArray(item.pairs) || item.pairs.length < 2) {
+        return {
+          questions: [],
+          error: `${label}: سؤال match يحتاج pairs فيها عنصران على الأقل (كل عنصر فيه left و right).`,
+        }
+      }
+      const pairs: MatchPair[] = []
+      for (let j = 0; j < item.pairs.length; j++) {
+        const rawPair = item.pairs[j]
+        const left = typeof rawPair?.left === 'string' ? rawPair.left.trim() : ''
+        const right = typeof rawPair?.right === 'string' ? rawPair.right.trim() : ''
+        if (!left || !right) {
+          return {
+            questions: [],
+            error: `${label}: العنصر رقم ${j + 1} في pairs يحتاج قيمتين غير فارغتين لـ left و right.`,
+          }
+        }
+        pairs.push({
+          id: typeof rawPair.id === 'string' && rawPair.id.trim() ? rawPair.id.trim() : generateId(),
+          left,
+          right,
+        })
+      }
+      const points =
+        typeof item.points === 'number' && Number.isFinite(item.points) && item.points > 0
+          ? item.points
+          : pairs.length
+
+      normalized.push({
+        id: generateId(),
+        type,
+        prompt,
+        code,
+        pairs,
+        points,
+        timerSeconds,
+        explanation,
+      })
+      continue
+    }
+
+    const points =
+      typeof item.points === 'number' && Number.isFinite(item.points) && item.points > 0
+        ? item.points
+        : 1
 
     if (type === 'true_false') {
       const options = createTrueFalseOptions()
@@ -335,7 +449,12 @@ export function parseBulkQuestionsJson(rawJson: string): {
           correctOptionId = FALSE_OPTION_ID
         }
       } else if (typeof item.correctIndex === 'number') {
-        correctOptionId = item.correctIndex === 0 ? TRUE_OPTION_ID : item.correctIndex === 1 ? FALSE_OPTION_ID : undefined
+        correctOptionId =
+          item.correctIndex === 0
+            ? TRUE_OPTION_ID
+            : item.correctIndex === 1
+              ? FALSE_OPTION_ID
+              : undefined
       } else if (item.correctOptionId === TRUE_OPTION_ID || item.correctOptionId === FALSE_OPTION_ID) {
         correctOptionId = item.correctOptionId
       }
@@ -418,7 +537,10 @@ export function parseBulkQuestionsJson(rawJson: string): {
       } else if (rawOpt && typeof rawOpt === 'object' && typeof rawOpt.text === 'string') {
         const text = rawOpt.text.trim()
         if (!text) return { questions: [], error: `${label}: الاختيار رقم ${j + 1} فارغ.` }
-        options.push({ id: rawOpt.id && typeof rawOpt.id === 'string' ? rawOpt.id : generateId(), text })
+        options.push({
+          id: rawOpt.id && typeof rawOpt.id === 'string' ? rawOpt.id : generateId(),
+          text,
+        })
       } else {
         return { questions: [], error: `${label}: الاختيار رقم ${j + 1} غير صالح.` }
       }
@@ -474,7 +596,6 @@ export const BULK_JSON_TEMPLATE = JSON.stringify(
       options: ['2', '3', '4', 'Error'],
       correctIndex: 1,
       points: 2,
-      timerSeconds: 45,
       explanation: 'The list contains 3 elements, so len(x) returns 3.',
     },
     {
@@ -495,15 +616,23 @@ export const BULK_JSON_TEMPLATE = JSON.stringify(
       ],
       correctIndex: 0,
       points: 3,
-      timerSeconds: 60,
+    },
+    {
+      type: 'match',
+      prompt: 'Match each HTML tag in Column A with its correct description in Column B.',
+      pairs: [
+        { left: '<h1>', right: 'Main heading' },
+        { left: '<a>', right: 'Hyperlink' },
+        { left: '<img>', right: 'Display image' },
+        { left: '<table>', right: 'Structured tabular data' },
+      ],
+      points: 4,
     },
     {
       type: 'complete',
       prompt: 'Complete the keyword used to define a function in Python: _____ my_func():',
       acceptedAnswers: ['def'],
       points: 2,
-      timerSeconds: 30,
-      explanation: 'Python functions are declared using the def keyword.',
     },
   ],
   null,

@@ -28,12 +28,14 @@ import {
   updateExam,
 } from '../services/examService'
 import type { Exam, ExamFormInput, Submission } from '../types/exam'
-import { formatDateTimeAr, getExamTotalPoints } from '../utils/examUtils'
+import { formatDateTimeAr, getExamDurationLabel, getExamTimerMode, getExamTotalPoints } from '../utils/examUtils'
 
 const EMPTY_FORM: ExamFormInput = {
   title: '',
   subject: '',
   description: '',
+  timerMode: 'exam',
+  examDurationMinutes: 90,
   defaultQuestionTimerSeconds: 60,
   isActive: false,
   shuffleQuestions: true,
@@ -98,6 +100,8 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
       title: exam.title,
       subject: exam.subject,
       description: exam.description,
+      timerMode: getExamTimerMode(exam),
+      examDurationMinutes: exam.examDurationMinutes ?? 90,
       defaultQuestionTimerSeconds: exam.defaultQuestionTimerSeconds,
       isActive: exam.isActive,
       shuffleQuestions: exam.shuffleQuestions,
@@ -114,8 +118,12 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
       setFormError('عنوان الامتحان مطلوب.')
       return
     }
-    if (form.defaultQuestionTimerSeconds < 5) {
-      setFormError('المؤقت الافتراضي يجب ألا يقل عن 5 ثوانٍ.')
+    if (form.timerMode === 'exam' && (form.examDurationMinutes ?? 0) < 1) {
+      setFormError('مدة الامتحان يجب ألا تقل عن دقيقة واحدة.')
+      return
+    }
+    if (form.timerMode === 'question' && form.defaultQuestionTimerSeconds < 5) {
+      setFormError('المؤقت الافتراضي للسؤال يجب ألا يقل عن 5 ثوانٍ.')
       return
     }
 
@@ -127,7 +135,9 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
           title: form.title.trim(),
           subject: form.subject.trim(),
           description: form.description.trim(),
-          defaultQuestionTimerSeconds: Math.round(form.defaultQuestionTimerSeconds),
+          timerMode: form.timerMode ?? 'exam',
+          examDurationMinutes: Math.max(1, Math.round(form.examDurationMinutes || 90)),
+          defaultQuestionTimerSeconds: Math.max(5, Math.round(form.defaultQuestionTimerSeconds || 60)),
           isActive: form.isActive,
           shuffleQuestions: form.shuffleQuestions,
           shuffleOptions: form.shuffleOptions,
@@ -328,7 +338,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                         <span>{totalPoints} درجة</span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5 text-slate-400" />
-                          {exam.defaultQuestionTimerSeconds}ث افتراضي/سؤال
+                          {getExamDurationLabel(exam)}
                         </span>
                         <span className="text-indigo-700">{subCount} تسليم</span>
                         {exam.shuffleQuestions && (
@@ -449,35 +459,81 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-sm font-bold text-slate-700">
-                    المادة / القسم
-                  </label>
-                  <input
-                    type="text"
-                    value={form.subject}
-                    onChange={(e) => setForm({ ...form, subject: e.target.value })}
-                    placeholder="مثال: Programming / Python"
-                    className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
-                  />
+              <div>
+                <label className="mb-1.5 block text-sm font-bold text-slate-700">
+                  المادة / القسم
+                </label>
+                <input
+                  type="text"
+                  value={form.subject}
+                  onChange={(e) => setForm({ ...form, subject: e.target.value })}
+                  placeholder="مثال: Programming / Python"
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                />
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div className="text-sm font-bold text-slate-800">نظام المؤقت</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, timerMode: 'exam' })}
+                    className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                      (form.timerMode ?? 'exam') === 'exam'
+                        ? 'border-violet-600 bg-violet-700 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    مدة كاملة للامتحان
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, timerMode: 'question' })}
+                    className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                      form.timerMode === 'question'
+                        ? 'border-violet-600 bg-violet-700 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    مؤقت لكل سؤال
+                  </button>
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-sm font-bold text-slate-700">
-                    المؤقت الافتراضي للسؤال (ثانية)
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={600}
-                    required
-                    value={form.defaultQuestionTimerSeconds}
-                    onChange={(e) =>
-                      setForm({ ...form, defaultQuestionTimerSeconds: Number(e.target.value) })
-                    }
-                    className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
-                  />
-                </div>
+
+                {(form.timerMode ?? 'exam') === 'exam' ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      مدة الامتحان بالدقائق (مثلاً 90 = ساعة ونصف)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={600}
+                      required
+                      value={form.examDurationMinutes ?? 90}
+                      onChange={(e) =>
+                        setForm({ ...form, examDurationMinutes: Number(e.target.value) })
+                      }
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      المؤقت الافتراضي لكل سؤال (ثانية)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={600}
+                      required
+                      value={form.defaultQuestionTimerSeconds}
+                      onChange={(e) =>
+                        setForm({ ...form, defaultQuestionTimerSeconds: Number(e.target.value) })
+                      }
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>

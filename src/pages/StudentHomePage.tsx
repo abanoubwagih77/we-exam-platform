@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getActiveExams } from '../services/examService'
 import type { Exam } from '../types/exam'
-import { getExamTotalPoints } from '../utils/examUtils'
+import { getExamDurationLabel, getExamTotalPoints } from '../utils/examUtils'
 
 export function StudentHomePage() {
   const [exams, setExams] = useState<Exam[]>([])
@@ -162,7 +162,7 @@ export function StudentHomePage() {
                           <span>المؤقت</span>
                         </div>
                         <div className="mt-0.5 text-sm font-extrabold text-slate-900">
-                          {exam.defaultQuestionTimerSeconds}ث
+                          {getExamDurationLabel(exam)}
                         </div>
                       </div>
                     </div>

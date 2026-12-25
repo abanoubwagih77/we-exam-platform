@@ -58,6 +58,8 @@ export async function createExam(input: ExamFormInput): Promise<Exam> {
     title: input.title.trim(),
     subject: input.subject.trim(),
     description: input.description.trim(),
+    timerMode: input.timerMode ?? 'exam',
+    examDurationMinutes: Math.max(1, Math.round(input.examDurationMinutes || 90)),
     defaultQuestionTimerSeconds: Math.max(5, Math.round(input.defaultQuestionTimerSeconds || 60)),
     isActive: Boolean(input.isActive),
     shuffleQuestions: Boolean(input.shuffleQuestions),

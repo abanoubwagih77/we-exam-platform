@@ -20,12 +20,14 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { QuestionTypeBadge } from '../components/QuestionTypeBadge'
 import { useToast } from '../components/ToastContext'
 import { getExamById, toggleExamActive, updateExam } from '../services/examService'
-import type { Exam, Question, QuestionOption, QuestionType } from '../types/exam'
+import type { Exam, MatchPair, Question, QuestionOption, QuestionType } from '../types/exam'
 import {
   BULK_JSON_TEMPLATE,
   createTrueFalseOptions,
   FALSE_OPTION_ID,
   generateId,
+  getExamDurationLabel,
+  getExamTimerMode,
   getExamTotalPoints,
   parseBulkQuestionsJson,
   TRUE_OPTION_ID,
@@ -35,6 +37,7 @@ const QUESTION_TYPES: Array<{ type: QuestionType; label: string; short: string }
   { type: 'mcq', label: 'اختيار من متعدد (MCQ)', short: 'MCQ' },
   { type: 'true_false', label: 'صح أو خطأ (True / False)', short: 'T/F' },
   { type: 'essay_mcq', label: 'مقالي باختيارات (Essay)', short: 'Essay' },
+  { type: 'match', label: 'توصيل (Match)', short: 'Match' },
   { type: 'complete', label: 'أكمل (Complete)', short: 'Complete' },
 ]
 
@@ -46,6 +49,15 @@ function createDefaultMcqOptions(): QuestionOption[] {
     { id: generateId(), text: '' },
     { id: generateId(), text: '' },
     { id: generateId(), text: '' },
+  ]
+}
+
+function createDefaultMatchPairs(): MatchPair[] {
+  return [
+    { id: generateId(), left: '', right: '' },
+    { id: generateId(), left: '', right: '' },
+    { id: generateId(), left: '', right: '' },
+    { id: generateId(), left: '', right: '' },
   ]
 }
 
@@ -65,6 +77,7 @@ export function AdminExamQuestionsPage() {
   const [code, setCode] = useState('')
   const [options, setOptions] = useState<QuestionOption[]>(createDefaultMcqOptions())
   const [correctOptionId, setCorrectOptionId] = useState<string>('')
+  const [pairs, setPairs] = useState<MatchPair[]>(createDefaultMatchPairs())
   const [acceptedAnswersText, setAcceptedAnswersText] = useState('')
   const [points, setPoints] = useState(1)
   const [timerOverride, setTimerOverride] = useState<string>('')
@@ -119,6 +132,7 @@ export function AdminExamQuestionsPage() {
     setCode('')
     setOptions(initialOptions)
     setCorrectOptionId(initialOptions[0].id)
+    setPairs(createDefaultMatchPairs())
     setAcceptedAnswersText('')
     setPoints(1)
     setTimerOverride('')
@@ -139,13 +153,20 @@ export function AdminExamQuestionsPage() {
     if (q.type === 'true_false') {
       setOptions(createTrueFalseOptions())
       setCorrectOptionId(q.correctOptionId ?? TRUE_OPTION_ID)
+      setPairs(createDefaultMatchPairs())
     } else if (q.type === 'mcq' || q.type === 'essay_mcq') {
       const cloned = q.options?.map((o) => ({ ...o })) ?? createDefaultMcqOptions()
       setOptions(cloned)
       setCorrectOptionId(q.correctOptionId ?? cloned[0]?.id ?? '')
+      setPairs(createDefaultMatchPairs())
+    } else if (q.type === 'match') {
+      setOptions(createDefaultMcqOptions())
+      setCorrectOptionId('')
+      setPairs(q.pairs?.map((p) => ({ ...p })) ?? createDefaultMatchPairs())
     } else {
       setOptions(createDefaultMcqOptions())
       setCorrectOptionId('')
+      setPairs(createDefaultMatchPairs())
     }
     setAcceptedAnswersText((q.acceptedAnswers ?? []).join(' | '))
     setPoints(q.points)
@@ -161,6 +182,9 @@ export function AdminExamQuestionsPage() {
     if (nextType === 'true_false') {
       setOptions(createTrueFalseOptions())
       setCorrectOptionId(TRUE_OPTION_ID)
+    } else if (nextType === 'match') {
+      if (pairs.length < 2) setPairs(createDefaultMatchPairs())
+      setPoints((prev) => (prev === 1 ? pairs.length : prev))
     } else if (nextType === 'mcq' || nextType === 'essay_mcq') {
       const isCurrentlyTf = options.length === 2 && options[0].id === TRUE_OPTION_ID
       if (isCurrentlyTf || options.length < 2) {
@@ -187,6 +211,16 @@ export function AdminExamQuestionsPage() {
     }
   }
 
+  function addPairRow() {
+    if (pairs.length >= 10) return
+    setPairs([...pairs, { id: generateId(), left: '', right: '' }])
+  }
+
+  function removePairRow(id: string) {
+    if (pairs.length <= 2) return
+    setPairs(pairs.filter((p) => p.id !== id))
+  }
+
   async function handleSaveQuestion(e: FormEvent) {
     e.preventDefault()
     if (!exam) return
@@ -203,9 +237,12 @@ export function AdminExamQuestionsPage() {
       return
     }
 
-    const parsedTimer = timerOverride.trim() ? Number(timerOverride) : undefined
+    const isExamTimer = getExamTimerMode(exam) === 'exam'
+    const parsedTimer = !isExamTimer && timerOverride.trim() ? Number(timerOverride) : undefined
     if (parsedTimer !== undefined && (!Number.isFinite(parsedTimer) || parsedTimer < 5)) {
-      setEditorError('المؤقت الخاص بالسؤال يجب ألا يقل عن 5 ثوانٍ (أو اتركه فارغاً لاستخدام الافتراضي).')
+      setEditorError(
+        'المؤقت الخاص بالسؤال يجب ألا يقل عن 5 ثوانٍ (أو اتركه فارغاً لاستخدام الافتراضي).'
+      )
       return
     }
 
@@ -219,6 +256,26 @@ export function AdminExamQuestionsPage() {
         code: code.trim() ? code : undefined,
         options: createTrueFalseOptions(),
         correctOptionId: correctOptionId === FALSE_OPTION_ID ? FALSE_OPTION_ID : TRUE_OPTION_ID,
+        points: parsedPoints,
+        timerSeconds: parsedTimer ? Math.round(parsedTimer) : undefined,
+        explanation: explanation.trim() || undefined,
+      }
+    } else if (qType === 'match') {
+      const cleanedPairs = pairs.map((p) => ({
+        ...p,
+        left: p.left.trim(),
+        right: p.right.trim(),
+      }))
+      if (cleanedPairs.some((p) => !p.left || !p.right)) {
+        setEditorError('من فضلك املأ جميع عناصر العمود A والعمود B أو احذف الصف الفارغ.')
+        return
+      }
+      questionPayload = {
+        id: editingQuestionId ?? generateId(),
+        type: 'match',
+        prompt: trimmedPrompt,
+        code: code.trim() ? code : undefined,
+        pairs: cleanedPairs,
         points: parsedPoints,
         timerSeconds: parsedTimer ? Math.round(parsedTimer) : undefined,
         explanation: explanation.trim() || undefined,
@@ -278,19 +335,27 @@ export function AdminExamQuestionsPage() {
 
   async function handleDuplicateQuestion(q: Question) {
     if (!exam) return
-    const clonedOptions = q.options?.map((o) => ({ ...o, id: generateId() }))
-    let newCorrectId = q.correctOptionId
     if (q.type === 'true_false') {
-      const tfOptions = createTrueFalseOptions()
       const duplicate: Question = {
         ...q,
         id: generateId(),
-        options: tfOptions,
+        options: createTrueFalseOptions(),
         correctOptionId: q.correctOptionId,
       }
       await saveQuestions([...exam.questions, duplicate], 'تم نسخ السؤال')
       return
     }
+    if (q.type === 'match') {
+      const duplicate: Question = {
+        ...q,
+        id: generateId(),
+        pairs: q.pairs?.map((p) => ({ ...p, id: generateId() })),
+      }
+      await saveQuestions([...exam.questions, duplicate], 'تم نسخ السؤال')
+      return
+    }
+    const clonedOptions = q.options?.map((o) => ({ ...o, id: generateId() }))
+    let newCorrectId = q.correctOptionId
     if (q.options && clonedOptions && q.correctOptionId) {
       const oldIdx = q.options.findIndex((o) => o.id === q.correctOptionId)
       if (oldIdx >= 0) newCorrectId = clonedOptions[oldIdx].id
@@ -389,6 +454,7 @@ export function AdminExamQuestionsPage() {
   }
 
   const totalPoints = getExamTotalPoints(exam)
+  const isExamTimer = getExamTimerMode(exam) === 'exam'
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
@@ -429,7 +495,7 @@ export function AdminExamQuestionsPage() {
               <span>{totalPoints} درجة إجمالية</span>
               <span className="inline-flex items-center gap-1">
                 <Clock className="h-3.5 w-3.5" />
-                {exam.defaultQuestionTimerSeconds}ث مؤقت افتراضي للسؤال
+                {getExamDurationLabel(exam)}
               </span>
             </div>
           </div>
@@ -519,11 +585,13 @@ export function AdminExamQuestionsPage() {
                   <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700">
                     {q.points} {q.points === 1 ? 'درجة' : 'درجات'}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
-                    <Clock className="h-3 w-3" />
-                    {q.timerSeconds ?? exam.defaultQuestionTimerSeconds}ث
-                    {q.timerSeconds ? ' (مخصص)' : ' (افتراضي)'}
-                  </span>
+                  {!isExamTimer && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
+                      <Clock className="h-3 w-3" />
+                      {q.timerSeconds ?? exam.defaultQuestionTimerSeconds}ث
+                      {q.timerSeconds ? ' (مخصص)' : ' (افتراضي)'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -564,7 +632,25 @@ export function AdminExamQuestionsPage() {
 
               {q.code && <CodeBlock code={q.code} className="mt-3" />}
 
-              {q.type === 'complete' ? (
+              {q.type === 'match' ? (
+                <div className="mt-4 space-y-2" dir="ltr">
+                  {(q.pairs ?? []).map((pair, pairIdx) => (
+                    <div
+                      key={pair.id}
+                      className="flex flex-wrap items-center gap-2 rounded-xl border border-pink-200 bg-pink-50/50 px-3 py-2 text-sm font-semibold"
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-xs font-extrabold text-pink-700 ring-1 ring-pink-200">
+                        {pairIdx + 1}
+                      </span>
+                      <span className="font-en text-slate-900">{pair.left}</span>
+                      <span className="text-pink-400">→</span>
+                      <span className="font-en rounded-lg bg-emerald-50 px-2.5 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
+                        {pair.right}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : q.type === 'complete' ? (
                 <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                   <div className="text-xs font-bold text-emerald-800">الإجابات المقبولة:</div>
                   <div className="font-en mt-1 flex flex-wrap gap-2">
@@ -593,7 +679,9 @@ export function AdminExamQuestionsPage() {
                       >
                         <span
                           className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-extrabold ${
-                            isCorrect ? 'bg-emerald-600 text-white' : 'bg-white text-slate-500 ring-1 ring-slate-200'
+                            isCorrect
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white text-slate-500 ring-1 ring-slate-200'
                           }`}
                         >
                           {LETTERS[optIdx] ?? optIdx + 1}
@@ -638,13 +726,13 @@ export function AdminExamQuestionsPage() {
               {/* Type Tabs */}
               <div>
                 <label className="mb-2 block text-sm font-bold text-slate-700">نوع السؤال</label>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                   {QUESTION_TYPES.map((item) => (
                     <button
                       key={item.type}
                       type="button"
                       onClick={() => handleTypeSwitch(item.type)}
-                      className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                      className={`rounded-xl border px-2.5 py-2.5 text-xs font-extrabold transition ${
                         qType === item.type
                           ? 'border-violet-600 bg-violet-700 text-white shadow-xs'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -687,8 +775,8 @@ export function AdminExamQuestionsPage() {
                 />
               </div>
 
-              {/* Points & Timer override */}
-              <div className="grid gap-4 sm:grid-cols-2">
+              {/* Points & Optional Timer override */}
+              <div className={`grid gap-4 ${isExamTimer ? '' : 'sm:grid-cols-2'}`}>
                 <div>
                   <label className="mb-1.5 block text-sm font-bold text-slate-700">
                     درجة السؤال
@@ -702,22 +790,29 @@ export function AdminExamQuestionsPage() {
                     onChange={(e) => setPoints(Number(e.target.value))}
                     className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600"
                   />
+                  {isExamTimer && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      هذا الامتحان يعمل بنظام المدة الكلية ({getExamDurationLabel(exam)}).
+                    </p>
+                  )}
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-sm font-bold text-slate-700">
-                    مؤقت مخصص للسؤال (ثانية){' '}
-                    <span className="text-xs font-normal text-slate-400">(اختياري)</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={600}
-                    value={timerOverride}
-                    onChange={(e) => setTimerOverride(e.target.value)}
-                    placeholder={`الافتراضي: ${exam.defaultQuestionTimerSeconds} ثانية`}
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600"
-                  />
-                </div>
+                {!isExamTimer && (
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-slate-700">
+                      مؤقت مخصص للسؤال (ثانية){' '}
+                      <span className="text-xs font-normal text-slate-400">(اختياري)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={600}
+                      value={timerOverride}
+                      onChange={(e) => setTimerOverride(e.target.value)}
+                      placeholder={`الافتراضي: ${exam.defaultQuestionTimerSeconds} ثانية`}
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Answer Section based on type */}
@@ -748,6 +843,74 @@ export function AdminExamQuestionsPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+              ) : qType === 'match' ? (
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <label className="text-sm font-bold text-slate-700">
+                      أزواج التوصيل (العمود A مع إجابته الصحيحة في العمود B)
+                    </label>
+                    {pairs.length < 10 && (
+                      <button
+                        type="button"
+                        onClick={addPairRow}
+                        className="inline-flex items-center gap-1 rounded-lg bg-pink-50 px-2.5 py-1 text-xs font-bold text-pink-700 hover:bg-pink-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>إضافة صف</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2.5" dir="ltr">
+                    {pairs.map((pair, idx) => (
+                      <div key={pair.id} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <span className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-600 sm:flex">
+                          {idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={pair.left}
+                          onChange={(e) =>
+                            setPairs((prev) =>
+                              prev.map((p) => (p.id === pair.id ? { ...p, left: e.target.value } : p))
+                            )
+                          }
+                          placeholder={`Column A item ${idx + 1}...`}
+                          className="font-en min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3 text-sm font-semibold outline-none focus:border-violet-600"
+                        />
+                        <span className="hidden text-slate-400 sm:inline">→</span>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={pair.right}
+                          onChange={(e) =>
+                            setPairs((prev) =>
+                              prev.map((p) =>
+                                p.id === pair.id ? { ...p, right: e.target.value } : p
+                              )
+                            )
+                          }
+                          placeholder={`Correct match ${idx + 1}...`}
+                          className="font-en min-h-[44px] flex-1 rounded-xl border border-emerald-300 bg-emerald-50/40 px-3 text-sm font-semibold outline-none focus:border-emerald-500"
+                        />
+                        {pairs.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => removePairRow(pair.id)}
+                            className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="حذف الصف"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-xs text-slate-500">
+                    يتم خلط إجابات العمود B عشوائياً للطالب وتصحيح كل صف تلقائياً مع احتساب درجة
+                    جزئية.
+                  </p>
                 </div>
               ) : qType === 'complete' ? (
                 <div>
@@ -888,7 +1051,9 @@ export function AdminExamQuestionsPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h3 className="text-lg font-extrabold text-slate-900">استيراد أسئلة دفعة واحدة (JSON)</h3>
+              <h3 className="text-lg font-extrabold text-slate-900">
+                استيراد أسئلة دفعة واحدة (JSON)
+              </h3>
               <button
                 type="button"
                 onClick={() => setImportOpen(false)}
@@ -899,9 +1064,9 @@ export function AdminExamQuestionsPage() {
             </div>
 
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
-              يمكنك تحميل القالب الجاهز لمعرفة شكل كل نوع سؤال (MCQ, True/False, Essay, Complete)، ثم
-              رفع ملف <code className="font-code font-bold">.json</code> أو لصق المحتوى هنا لإضافة
-              الأسئلة دفعة واحدة.
+              يمكنك تحميل القالب الجاهز لمعرفة شكل كل نوع سؤال (MCQ, True/False, Essay, Match,
+              Complete)، ثم رفع ملف <code className="font-code font-bold">.json</code> أو لصق
+              المحتوى هنا لإضافة الأسئلة دفعة واحدة.
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2.5">

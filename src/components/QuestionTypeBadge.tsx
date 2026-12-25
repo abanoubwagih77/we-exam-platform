@@ -13,6 +13,10 @@ const BADGE_STYLES: Record<QuestionType, { label: string; className: string }> =
     label: 'مقالي باختيارات (Essay)',
     className: 'bg-purple-50 text-purple-700 ring-purple-200',
   },
+  match: {
+    label: 'توصيل (Match)',
+    className: 'bg-pink-50 text-pink-700 ring-pink-200',
+  },
   complete: {
     label: 'أكمل (Complete)',
     className: 'bg-amber-50 text-amber-800 ring-amber-200',

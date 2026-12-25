@@ -1,8 +1,16 @@
-export type QuestionType = 'mcq' | 'true_false' | 'essay_mcq' | 'complete'
+export type TimerMode = 'exam' | 'question'
+
+export type QuestionType = 'mcq' | 'true_false' | 'essay_mcq' | 'match' | 'complete'
 
 export interface QuestionOption {
   id: string
   text: string
+}
+
+export interface MatchPair {
+  id: string
+  left: string
+  right: string
 }
 
 export interface Question {
@@ -12,6 +20,8 @@ export interface Question {
   code?: string
   options?: QuestionOption[]
   correctOptionId?: string
+  pairs?: MatchPair[]
+  shuffledRightOptions?: string[]
   acceptedAnswers?: string[]
   points: number
   timerSeconds?: number
@@ -23,6 +33,8 @@ export interface Exam {
   title: string
   subject: string
   description: string
+  timerMode?: TimerMode
+  examDurationMinutes?: number
   defaultQuestionTimerSeconds: number
   isActive: boolean
   shuffleQuestions: boolean
@@ -37,6 +49,8 @@ export interface ExamFormInput {
   title: string
   subject: string
   description: string
+  timerMode?: TimerMode
+  examDurationMinutes?: number
   defaultQuestionTimerSeconds: number
   isActive: boolean
   shuffleQuestions: boolean
@@ -51,10 +65,12 @@ export interface StudentAnswerRecord {
   code?: string
   options?: QuestionOption[]
   correctOptionId?: string
+  pairs?: MatchPair[]
   acceptedAnswers?: string[]
   explanation?: string
   selectedOptionId: string | null
   textAnswer: string
+  matchSelections?: Record<string, string>
   isCorrect: boolean
   timedOut: boolean
   pointsPossible: number

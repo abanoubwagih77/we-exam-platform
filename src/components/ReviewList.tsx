@@ -1,6 +1,7 @@
-import { CheckCircle2, Clock, HelpCircle, XCircle } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Clock, HelpCircle, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import type { StudentAnswerRecord } from '../types/exam'
+import { isRecordUnanswered } from '../utils/examUtils'
 import { CodeBlock } from './CodeBlock'
 import { QuestionTypeBadge } from './QuestionTypeBadge'
 
@@ -54,7 +55,7 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
               : 'bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50'
           }`}
         >
-          خاطئ / بدون إجابة ({incorrectCount})
+          خاطئ / جزئي / بدون إجابة ({incorrectCount})
         </button>
       </div>
 
@@ -66,10 +67,8 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
         <div className="space-y-4">
           {filtered.map((record) => {
             const originalIndex = answers.findIndex((x) => x.questionId === record.questionId) + 1
-            const isUnanswered =
-              record.questionType === 'complete'
-                ? record.textAnswer.trim().length === 0
-                : !record.selectedOptionId
+            const isUnanswered = isRecordUnanswered(record)
+            const isPartial = !record.isCorrect && record.pointsEarned > 0
 
             return (
               <div
@@ -77,9 +76,11 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
                 className={`rounded-2xl border bg-white p-5 shadow-xs ${
                   record.isCorrect
                     ? 'border-emerald-200'
-                    : record.timedOut && isUnanswered
+                    : isPartial
                       ? 'border-amber-200'
-                      : 'border-rose-200'
+                      : record.timedOut && isUnanswered
+                        ? 'border-amber-200'
+                        : 'border-rose-200'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -98,6 +99,11 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         إجابة صحيحة
+                      </span>
+                    ) : isPartial ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800 ring-1 ring-amber-200">
+                        <HelpCircle className="h-3.5 w-3.5" />
+                        صحيح جزئياً
                       </span>
                     ) : record.timedOut && isUnanswered ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800 ring-1 ring-amber-200">
@@ -124,7 +130,50 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
 
                 {record.code && <CodeBlock code={record.code} className="mt-3" />}
 
-                {record.questionType === 'complete' ? (
+                {record.questionType === 'match' ? (
+                  <div className="mt-4 space-y-2.5" dir="ltr">
+                    {(record.pairs ?? []).map((pair, pairIdx) => {
+                      const chosen = (record.matchSelections?.[pair.id] ?? '').trim()
+                      const pairCorrect =
+                        chosen.length > 0 &&
+                        chosen.replace(/\s+/g, ' ').toLowerCase() ===
+                          pair.right.trim().replace(/\s+/g, ' ').toLowerCase()
+
+                      return (
+                        <div
+                          key={pair.id}
+                          className={`rounded-xl border p-3.5 ${
+                            pairCorrect
+                              ? 'border-emerald-300 bg-emerald-50/70'
+                              : 'border-rose-200 bg-rose-50/60'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-xs font-extrabold text-slate-700 ring-1 ring-slate-200">
+                              {pairIdx + 1}
+                            </span>
+                            <span className="font-en text-slate-900">{pair.left}</span>
+                            <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                            <span
+                              className={`font-en rounded-lg px-2.5 py-0.5 font-bold ${
+                                pairCorrect
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-rose-600 text-white'
+                              }`}
+                            >
+                              {chosen || 'No answer'}
+                            </span>
+                          </div>
+                          {!pairCorrect && (
+                            <div className="font-en mt-2 pl-8 text-xs font-bold text-emerald-800">
+                              Correct answer: <span className="underline">{pair.right}</span>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : record.questionType === 'complete' ? (
                   <div className="mt-4 grid gap-3 sm:grid-cols-2">
                     <div
                       className={`rounded-xl border p-3.5 ${

@@ -5,6 +5,7 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Grid2x2,
   Loader2,
   Lock,
   RefreshCw,
@@ -12,9 +13,10 @@ import {
   User,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { CodeBlock } from '../components/CodeBlock'
+import { ConfirmModal } from '../components/ConfirmModal'
 import { QuestionTypeBadge } from '../components/QuestionTypeBadge'
 import { ReviewList } from '../components/ReviewList'
 import { getExamById, submitExamAttempt } from '../services/examService'
@@ -22,6 +24,8 @@ import type { Exam, Question, StudentAnswerRecord, Submission } from '../types/e
 import {
   buildSubmission,
   formatSeconds,
+  getExamDurationLabel,
+  getExamTimerMode,
   getExamTotalPoints,
   getQuestionTimerSeconds,
   gradeQuestion,
@@ -30,7 +34,39 @@ import {
 
 type ExamPhase = 'intro' | 'taking' | 'result'
 
+interface DraftAnswer {
+  selectedOptionId: string | null
+  textAnswer: string
+  matchSelections: Record<string, string>
+}
+
+const EMPTY_DRAFT: DraftAnswer = {
+  selectedOptionId: null,
+  textAnswer: '',
+  matchSelections: {},
+}
+
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+
+function isDraftAnswered(question: Question, draft?: DraftAnswer): boolean {
+  if (!draft) return false
+  if (question.type === 'complete') {
+    return draft.textAnswer.trim().length > 0
+  }
+  if (question.type === 'match') {
+    const totalPairs = question.pairs?.length ?? 0
+    const answeredPairs = Object.values(draft.matchSelections).filter((v) => v.trim().length > 0).length
+    return totalPairs > 0 && answeredPairs === totalPairs
+  }
+  return Boolean(draft.selectedOptionId)
+}
+
+function isDraftPartiallyAnswered(question: Question, draft?: DraftAnswer): boolean {
+  if (!draft || question.type !== 'match') return false
+  const totalPairs = question.pairs?.length ?? 0
+  const answeredPairs = Object.values(draft.matchSelections).filter((v) => v.trim().length > 0).length
+  return answeredPairs > 0 && answeredPairs < totalPairs
+}
 
 export function TakeExamPage() {
   const { examId } = useParams<{ examId: string }>()
@@ -46,8 +82,13 @@ export function TakeExamPage() {
 
   const [questions, setQuestions] = useState<Question[]>([])
   const [currentIndex, setCurrentIndex] = useState(0)
-  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null)
-  const [textAnswer, setTextAnswer] = useState('')
+
+  // Used for exam-mode (free navigation) and mirrors current question for question-mode
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, DraftAnswer>>({})
+  const [showNavigator, setShowNavigator] = useState(false)
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+
+  // Timer states
   const [remainingSeconds, setRemainingSeconds] = useState(60)
   const [questionDuration, setQuestionDuration] = useState(60)
   const [answers, setAnswers] = useState<StudentAnswerRecord[]>([])
@@ -56,20 +97,18 @@ export function TakeExamPage() {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  // Refs to avoid stale closures in countdown timer & prevent double-advancing in StrictMode
-  const selectedOptionRef = useRef<string | null>(null)
-  const textAnswerRef = useRef<string>('')
+  const draftAnswersRef = useRef<Record<string, DraftAnswer>>({})
   const answersRef = useRef<StudentAnswerRecord[]>([])
   const advancedForIndexRef = useRef<number>(-1)
+  const submittedRef = useRef<boolean>(false)
   const questionStartTimeRef = useRef<number>(Date.now())
+  const examStartTimeRef = useRef<number>(Date.now())
 
   useEffect(() => {
-    selectedOptionRef.current = selectedOptionId
-  }, [selectedOptionId])
+    draftAnswersRef.current = draftAnswers
+  }, [draftAnswers])
 
-  useEffect(() => {
-    textAnswerRef.current = textAnswer
-  }, [textAnswer])
+  const timerMode = exam ? getExamTimerMode(exam) : 'question'
 
   useEffect(() => {
     let active = true
@@ -120,13 +159,47 @@ export function TakeExamPage() {
     }
   }, [])
 
-  const advanceQuestion = useCallback(
+  const submitFullExam = useCallback(
+    (timedOut: boolean) => {
+      if (!exam || questions.length === 0) return
+      if (submittedRef.current) return
+      submittedRef.current = true
+
+      const allDrafts = draftAnswersRef.current
+      const graded = questions.map((q) => {
+        const draft = allDrafts[q.id] ?? EMPTY_DRAFT
+        return gradeQuestion(q, {
+          selectedOptionId: draft.selectedOptionId,
+          textAnswer: draft.textAnswer,
+          matchSelections: draft.matchSelections,
+          timedOut,
+          timeSpentSeconds: 0,
+        })
+      })
+
+      const totalElapsed = Math.max(0, Math.round((Date.now() - examStartTimeRef.current) / 1000))
+      const maxSeconds = Math.max(60, Math.round((exam.examDurationMinutes || 90) * 60))
+      const clampedTotal = timedOut ? maxSeconds : Math.min(totalElapsed, maxSeconds)
+
+      const draft = buildSubmission(exam, studentName, studentClass, graded, clampedTotal)
+      setAnswers(graded)
+      setSubmissionDraft(draft)
+      setConfirmSubmitOpen(false)
+      setShowNavigator(false)
+      setPhase('result')
+      void persistSubmission(draft)
+    },
+    [exam, persistSubmission, questions, studentClass, studentName]
+  )
+
+  const advanceQuestionMode = useCallback(
     (timedOut: boolean) => {
       if (!exam || questions.length === 0) return
       if (advancedForIndexRef.current === currentIndex) return
       advancedForIndexRef.current = currentIndex
 
       const currentQuestion = questions[currentIndex]
+      const draft = draftAnswersRef.current[currentQuestion.id] ?? EMPTY_DRAFT
       const elapsedSeconds = Math.max(
         0,
         Math.round((Date.now() - questionStartTimeRef.current) / 1000)
@@ -134,8 +207,9 @@ export function TakeExamPage() {
       const clampedSpent = Math.min(elapsedSeconds, questionDuration)
 
       const record = gradeQuestion(currentQuestion, {
-        selectedOptionId: selectedOptionRef.current,
-        textAnswer: textAnswerRef.current,
+        selectedOptionId: draft.selectedOptionId,
+        textAnswer: draft.textAnswer,
+        matchSelections: draft.matchSelections,
         timedOut,
         timeSpentSeconds: timedOut ? questionDuration : clampedSpent,
       })
@@ -146,19 +220,15 @@ export function TakeExamPage() {
 
       const nextIndex = currentIndex + 1
       if (nextIndex >= questions.length) {
-        const draft = buildSubmission(exam, studentName, studentClass, updatedAnswers)
-        setSubmissionDraft(draft)
+        const submission = buildSubmission(exam, studentName, studentClass, updatedAnswers)
+        setSubmissionDraft(submission)
         setPhase('result')
-        void persistSubmission(draft)
+        void persistSubmission(submission)
         return
       }
 
       const nextDuration = getQuestionTimerSeconds(exam, questions[nextIndex])
       setCurrentIndex(nextIndex)
-      setSelectedOptionId(null)
-      setTextAnswer('')
-      selectedOptionRef.current = null
-      textAnswerRef.current = ''
       setQuestionDuration(nextDuration)
       setRemainingSeconds(nextDuration)
       questionStartTimeRef.current = Date.now()
@@ -166,6 +236,7 @@ export function TakeExamPage() {
     [currentIndex, exam, persistSubmission, questionDuration, questions, studentClass, studentName]
   )
 
+  // Countdown timer effect for BOTH modes
   useEffect(() => {
     if (phase !== 'taking' || questions.length === 0) return
 
@@ -173,7 +244,13 @@ export function TakeExamPage() {
       setRemainingSeconds((prev) => {
         if (prev <= 1) {
           window.clearInterval(timerId)
-          window.setTimeout(() => advanceQuestion(true), 0)
+          window.setTimeout(() => {
+            if (timerMode === 'exam') {
+              submitFullExam(true)
+            } else {
+              advanceQuestionMode(true)
+            }
+          }, 0)
           return 0
         }
         return prev - 1
@@ -181,7 +258,23 @@ export function TakeExamPage() {
     }, 1000)
 
     return () => window.clearInterval(timerId)
-  }, [phase, currentIndex, questions.length, advanceQuestion])
+  }, [phase, timerMode, currentIndex, questions.length, advanceQuestionMode, submitFullExam])
+
+  function updateDraft(questionId: string, patch: Partial<DraftAnswer>) {
+    setDraftAnswers((prev) => {
+      const current = prev[questionId] ?? EMPTY_DRAFT
+      return {
+        ...prev,
+        [questionId]: {
+          selectedOptionId:
+            patch.selectedOptionId !== undefined ? patch.selectedOptionId : current.selectedOptionId,
+          textAnswer: patch.textAnswer !== undefined ? patch.textAnswer : current.textAnswer,
+          matchSelections:
+            patch.matchSelections !== undefined ? patch.matchSelections : current.matchSelections,
+        },
+      }
+    })
+  }
 
   function handleStartExam(e: FormEvent) {
     e.preventDefault()
@@ -195,22 +288,33 @@ export function TakeExamPage() {
     setNameError(null)
 
     const prepared = prepareExamQuestions(exam)
-    const firstDuration = getQuestionTimerSeconds(exam, prepared[0])
+    const mode = getExamTimerMode(exam)
+    const initialSeconds =
+      mode === 'exam'
+        ? Math.max(60, Math.round((exam.examDurationMinutes || 90) * 60))
+        : getQuestionTimerSeconds(exam, prepared[0])
 
     setQuestions(prepared)
     setCurrentIndex(0)
+    setDraftAnswers({})
+    draftAnswersRef.current = {}
     setAnswers([])
     answersRef.current = []
     advancedForIndexRef.current = -1
-    setSelectedOptionId(null)
-    setTextAnswer('')
-    selectedOptionRef.current = null
-    textAnswerRef.current = ''
-    setQuestionDuration(firstDuration)
-    setRemainingSeconds(firstDuration)
+    submittedRef.current = false
+    setQuestionDuration(initialSeconds)
+    setRemainingSeconds(initialSeconds)
+    setShowNavigator(false)
+    setConfirmSubmitOpen(false)
     questionStartTimeRef.current = Date.now()
+    examStartTimeRef.current = Date.now()
     setPhase('taking')
   }
+
+  const unansweredCountForExamMode = useMemo(() => {
+    if (timerMode !== 'exam') return 0
+    return questions.filter((q) => !isDraftAnswered(q, draftAnswers[q.id])).length
+  }, [draftAnswers, questions, timerMode])
 
   if (loading) {
     return (
@@ -231,9 +335,7 @@ export function TakeExamPage() {
           <h1 className="mt-5 text-xl font-extrabold text-slate-900">
             {loadError || 'الامتحان غير موجود'}
           </h1>
-          <p className="mt-2 text-sm text-slate-500">
-            تأكد من صحة الرابط أو تواصل مع المعلم.
-          </p>
+          <p className="mt-2 text-sm text-slate-500">تأكد من صحة الرابط أو تواصل مع المعلم.</p>
           <Link
             to="/"
             className="mt-6 inline-flex items-center gap-2 rounded-xl bg-violet-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-800"
@@ -276,6 +378,8 @@ export function TakeExamPage() {
   // PHASE 1: INTRO
   if (phase === 'intro') {
     const totalPoints = getExamTotalPoints(exam)
+    const isExamTimer = getExamTimerMode(exam) === 'exam'
+
     return (
       <main className="mx-auto max-w-2xl px-4 py-8 sm:py-12">
         <Link
@@ -310,9 +414,11 @@ export function TakeExamPage() {
                 <div className="mt-1 text-lg font-extrabold text-slate-900">{totalPoints}</div>
               </div>
               <div>
-                <div className="text-xs font-semibold text-slate-500">الزمن الافتراضي/سؤال</div>
+                <div className="text-xs font-semibold text-slate-500">
+                  {isExamTimer ? 'مدة الامتحان' : 'الزمن الافتراضي/سؤال'}
+                </div>
                 <div className="mt-1 text-lg font-extrabold text-slate-900">
-                  {exam.defaultQuestionTimerSeconds}ث
+                  {getExamDurationLabel(exam)}
                 </div>
               </div>
             </div>
@@ -321,8 +427,22 @@ export function TakeExamPage() {
               <div className="font-extrabold">تعليمات هامة قبل البدء:</div>
               <ul className="mt-2 list-disc space-y-1 pr-5 text-xs sm:text-sm">
                 <li>الأسئلة تظهر سؤالاً بسؤال وبترتيب عشوائي مختلف لكل طالب.</li>
-                <li>لكل سؤال مؤقت زمني خاص به، وعند انتهاء الوقت ينتقل تلقائياً للسؤال التالي.</li>
-                <li>لا يمكن الرجوع إلى الأسئلة السابقة بعد الانتقال منها.</li>
+                {isExamTimer ? (
+                  <>
+                    <li>
+                      مدة الامتحان الكلية <strong>{getExamDurationLabel(exam)}</strong>، ويمكنك
+                      التنقل بين الأسئلة ومراجعة إجاباتك من خريطة الأسئلة قبل التسليم.
+                    </li>
+                    <li>عند انتهاء وقت الامتحان يتم تسليم جميع إجاباتك تلقائياً.</li>
+                  </>
+                ) : (
+                  <>
+                    <li>
+                      لكل سؤال مؤقت زمني خاص به، وعند انتهاء الوقت ينتقل تلقائياً للسؤال التالي.
+                    </li>
+                    <li>لا يمكن الرجوع إلى الأسئلة السابقة بعد الانتقال منها.</li>
+                  </>
+                )}
                 <li>الأسئلة باللغة الإنجليزية وستظهر نتيجتك ومراجعة إجاباتك فور التسليم.</li>
               </ul>
             </div>
@@ -358,7 +478,8 @@ export function TakeExamPage() {
                   htmlFor="studentClass"
                   className="mb-1.5 block text-sm font-bold text-slate-700"
                 >
-                  الفصل / المجموعة <span className="text-xs font-medium text-slate-400">(اختياري)</span>
+                  الفصل / المجموعة{' '}
+                  <span className="text-xs font-medium text-slate-400">(اختياري)</span>
                 </label>
                 <input
                   id="studentClass"
@@ -387,21 +508,29 @@ export function TakeExamPage() {
   // PHASE 2: TAKING EXAM
   if (phase === 'taking') {
     const currentQuestion = questions[currentIndex]
+    const currentDraft = draftAnswers[currentQuestion.id] ?? EMPTY_DRAFT
     const isLastQuestion = currentIndex === questions.length - 1
-    const progressPercent = ((currentIndex + 1) / questions.length) * 100
+    const isExamTimer = timerMode === 'exam'
+
+    const answeredTotal = isExamTimer
+      ? questions.length - unansweredCountForExamMode
+      : currentIndex + 1
+    const progressPercent = (answeredTotal / questions.length) * 100
     const timerPercent = questionDuration > 0 ? (remainingSeconds / questionDuration) * 100 : 0
 
-    const timerBadgeClass =
-      remainingSeconds <= 7
-        ? 'bg-rose-600 text-white animate-pulse ring-2 ring-rose-300'
-        : remainingSeconds <= 15
-          ? 'bg-amber-500 text-white'
-          : 'bg-emerald-600 text-white'
+    const isCritical = isExamTimer ? remainingSeconds <= 180 : remainingSeconds <= 7
+    const isWarning = isExamTimer ? remainingSeconds <= 600 : remainingSeconds <= 15
 
-    const hasAnswer =
-      currentQuestion.type === 'complete'
-        ? textAnswer.trim().length > 0
-        : Boolean(selectedOptionId)
+    const timerBadgeClass = isCritical
+      ? 'bg-rose-600 text-white animate-pulse ring-2 ring-rose-300'
+      : isWarning
+        ? 'bg-amber-500 text-white'
+        : 'bg-emerald-600 text-white'
+
+    const hasCurrentAnswer = isDraftAnswered(currentQuestion, currentDraft)
+    const matchOptions =
+      currentQuestion.shuffledRightOptions ??
+      (currentQuestion.pairs ?? []).map((p) => p.right)
 
     return (
       <main className="mx-auto max-w-3xl px-4 py-5 sm:py-8">
@@ -414,16 +543,35 @@ export function TakeExamPage() {
                 <span className="truncate">{studentName}</span>
                 {studentClass && <span className="text-slate-400">• {studentClass}</span>}
               </div>
-              <div className="mt-1 text-base font-extrabold text-slate-900">
-                سؤال {currentIndex + 1} من {questions.length}
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="text-base font-extrabold text-slate-900">
+                  سؤال {currentIndex + 1} من {questions.length}
+                </span>
+                {isExamTimer && (
+                  <span className="rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-bold text-violet-700">
+                    تم حل {answeredTotal} / {questions.length}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div
-              className={`flex items-center gap-2 rounded-xl px-4 py-2 font-code text-lg font-bold shadow-xs transition-colors ${timerBadgeClass}`}
-            >
-              <Clock className="h-5 w-5" />
-              <span>{formatSeconds(remainingSeconds)}</span>
+            <div className="flex items-center gap-2">
+              {isExamTimer && (
+                <button
+                  type="button"
+                  onClick={() => setShowNavigator((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-700 transition hover:border-violet-300 hover:text-violet-700"
+                >
+                  <Grid2x2 className="h-4 w-4" />
+                  <span className="hidden sm:inline">خريطة الأسئلة</span>
+                </button>
+              )}
+              <div
+                className={`flex items-center gap-2 rounded-xl px-3.5 py-2 font-code text-base font-bold shadow-xs transition-colors sm:text-lg ${timerBadgeClass}`}
+              >
+                <Clock className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span>{formatSeconds(remainingSeconds)}</span>
+              </div>
             </div>
           </div>
 
@@ -437,16 +585,59 @@ export function TakeExamPage() {
             <div className="h-1 w-full overflow-hidden rounded-full bg-slate-100">
               <div
                 className={`h-full rounded-full transition-all duration-1000 linear ${
-                  remainingSeconds <= 7
-                    ? 'bg-rose-500'
-                    : remainingSeconds <= 15
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-500'
+                  isCritical ? 'bg-rose-500' : isWarning ? 'bg-amber-500' : 'bg-emerald-500'
                 }`}
                 style={{ width: `${timerPercent}%` }}
               />
             </div>
           </div>
+
+          {/* Question Navigator Grid (Exam Mode) */}
+          {isExamTimer && showNavigator && (
+            <div className="mt-4 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-600">
+                <span>اضغط على رقم السؤال للانتقال إليه مباشرة:</span>
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> مجاب
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-white ring-1 ring-slate-300" /> غير مجاب
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-8 gap-1.5 sm:grid-cols-10">
+                {questions.map((q, idx) => {
+                  const isCurrent = idx === currentIndex
+                  const answered = isDraftAnswered(q, draftAnswers[q.id])
+                  const partial = isDraftPartiallyAnswered(q, draftAnswers[q.id])
+
+                  let btnClass = 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-violet-50'
+                  if (isCurrent) {
+                    btnClass = 'bg-violet-700 text-white ring-2 ring-violet-300'
+                  } else if (answered) {
+                    btnClass = 'bg-emerald-500 text-white hover:bg-emerald-600'
+                  } else if (partial) {
+                    btnClass = 'bg-amber-400 text-amber-950 hover:bg-amber-500'
+                  }
+
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => {
+                        setCurrentIndex(idx)
+                        setShowNavigator(false)
+                      }}
+                      className={`flex h-9 items-center justify-center rounded-lg font-code text-xs font-bold transition ${btnClass}`}
+                    >
+                      {idx + 1}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Question Card */}
@@ -465,7 +656,55 @@ export function TakeExamPage() {
           {currentQuestion.code && <CodeBlock code={currentQuestion.code} className="mt-5" />}
 
           <div className="mt-6">
-            {currentQuestion.type === 'complete' ? (
+            {currentQuestion.type === 'match' ? (
+              <div className="space-y-3" dir="ltr">
+                <p className="text-right text-xs font-bold text-slate-500" dir="rtl">
+                  اختر الإجابة المناسبة من القائمة لكل عنصر في العمود A:
+                </p>
+                {(currentQuestion.pairs ?? []).map((pair, idx) => {
+                  const chosen = currentDraft.matchSelections[pair.id] ?? ''
+                  return (
+                    <div
+                      key={pair.id}
+                      className={`flex flex-col gap-3 rounded-2xl border-2 p-4 transition sm:flex-row sm:items-center sm:justify-between ${
+                        chosen
+                          ? 'border-violet-400 bg-violet-50/40'
+                          : 'border-slate-200 bg-slate-50/40'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-extrabold text-white">
+                          {idx + 1}
+                        </span>
+                        <span className="font-en break-words text-sm font-bold text-slate-900 sm:text-base">
+                          {pair.left}
+                        </span>
+                      </div>
+
+                      <select
+                        value={chosen}
+                        onChange={(e) =>
+                          updateDraft(currentQuestion.id, {
+                            matchSelections: {
+                              ...currentDraft.matchSelections,
+                              [pair.id]: e.target.value,
+                            },
+                          })
+                        }
+                        className="font-en min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-900 outline-none transition focus:border-violet-600 focus:ring-2 focus:ring-violet-100 sm:w-72"
+                      >
+                        <option value="">-- Choose match --</option>
+                        {matchOptions.map((optText, optIdx) => (
+                          <option key={`${pair.id}-${optIdx}`} value={optText}>
+                            {optText}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : currentQuestion.type === 'complete' ? (
               <div>
                 <label className="mb-2 block text-sm font-bold text-slate-700">
                   اكتب إجابتك بالإنجليزية:
@@ -473,12 +712,14 @@ export function TakeExamPage() {
                 <input
                   type="text"
                   dir="ltr"
-                  value={textAnswer}
-                  onChange={(e) => setTextAnswer(e.target.value)}
+                  value={currentDraft.textAnswer}
+                  onChange={(e) =>
+                    updateDraft(currentQuestion.id, { textAnswer: e.target.value })
+                  }
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !isExamTimer) {
                       e.preventDefault()
-                      advanceQuestion(false)
+                      advanceQuestionMode(false)
                     }
                   }}
                   placeholder="Type your answer here..."
@@ -489,12 +730,14 @@ export function TakeExamPage() {
             ) : (
               <div className="space-y-3" dir="ltr">
                 {(currentQuestion.options ?? []).map((opt, idx) => {
-                  const isSelected = selectedOptionId === opt.id
+                  const isSelected = currentDraft.selectedOptionId === opt.id
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setSelectedOptionId(opt.id)}
+                      onClick={() =>
+                        updateDraft(currentQuestion.id, { selectedOptionId: opt.id })
+                      }
                       className={`flex min-h-[60px] w-full items-center gap-4 rounded-2xl border-2 px-4 py-3.5 text-left transition active:scale-[0.99] ${
                         isSelected
                           ? 'border-violet-600 bg-violet-50 text-violet-950 shadow-xs ring-2 ring-violet-200'
@@ -523,35 +766,89 @@ export function TakeExamPage() {
             )}
           </div>
 
-          <div className="mt-8 flex flex-col-reverse items-stretch justify-between gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center">
-            <p className="text-xs font-medium text-slate-400">
-              {hasAnswer
-                ? 'تم اختيار إجابتك — يمكنك المتابعة أو تعديلها قبل انتهاء الوقت.'
-                : 'اختر إجابة أو اضغط التالي للانتقال (يمكن ترك السؤال بدون إجابة).'}
-            </p>
-            <button
-              type="button"
-              onClick={() => advanceQuestion(false)}
-              className={`inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl px-7 py-3 text-base font-extrabold text-white shadow-sm transition active:scale-[0.99] ${
-                isLastQuestion
-                  ? 'bg-emerald-600 hover:bg-emerald-700'
-                  : 'bg-violet-700 hover:bg-violet-800'
-              }`}
-            >
-              {isLastQuestion ? (
-                <>
-                  <Send className="h-5 w-5" />
+          <div className="mt-8 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
+            {isExamTimer ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={currentIndex === 0}
+                    onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-extrabold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ArrowRight className="h-4 w-4" />
+                    <span>السابق</span>
+                  </button>
+                  {!isLastQuestion && (
+                    <button
+                      type="button"
+                      onClick={() => setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))}
+                      className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-violet-700 px-6 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-violet-800"
+                    >
+                      <span>التالي</span>
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (unansweredCountForExamMode > 0) {
+                      setConfirmSubmitOpen(true)
+                    } else {
+                      submitFullExam(false)
+                    }
+                  }}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-emerald-700"
+                >
+                  <Send className="h-4 w-4" />
                   <span>تسليم الامتحان</span>
-                </>
-              ) : (
-                <>
-                  <span>السؤال التالي</span>
-                  <ArrowLeft className="h-5 w-5" />
-                </>
-              )}
-            </button>
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-medium text-slate-400">
+                  {hasCurrentAnswer
+                    ? 'تم اختيار إجابتك — يمكنك المتابعة أو تعديلها قبل انتهاء الوقت.'
+                    : 'اختر إجابة أو اضغط التالي للانتقال (يمكن ترك السؤال بدون إجابة).'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => advanceQuestionMode(false)}
+                  className={`inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl px-7 py-3 text-base font-extrabold text-white shadow-sm transition active:scale-[0.99] ${
+                    isLastQuestion
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-violet-700 hover:bg-violet-800'
+                  }`}
+                >
+                  {isLastQuestion ? (
+                    <>
+                      <Send className="h-5 w-5" />
+                      <span>تسليم الامتحان</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>السؤال التالي</span>
+                      <ArrowLeft className="h-5 w-5" />
+                    </>
+                  )}
+                </button>
+              </>
+            )}
           </div>
         </section>
+
+        <ConfirmModal
+          open={confirmSubmitOpen}
+          title="تأكيد تسليم الامتحان"
+          message={`لديك ${unansweredCountForExamMode} سؤال لم تكتمل إجابته بعد. هل أنت متأكد من تسليم الامتحان الآن؟`}
+          confirmText="نعم، سلّم الامتحان"
+          cancelText="رجوع للمراجعة"
+          danger={false}
+          onConfirm={() => submitFullExam(false)}
+          onCancel={() => setConfirmSubmitOpen(false)}
+        />
       </main>
     )
   }
@@ -575,9 +872,7 @@ export function TakeExamPage() {
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-white/20 backdrop-blur">
             <Award className="h-9 w-9 text-white" />
           </div>
-          <h1 className="mt-4 text-2xl font-extrabold sm:text-3xl">
-            تم تسليم الامتحان بنجاح!
-          </h1>
+          <h1 className="mt-4 text-2xl font-extrabold sm:text-3xl">تم تسليم الامتحان بنجاح!</h1>
           <p className="mt-1 text-sm font-semibold text-white/90">
             {result.studentName}
             {result.studentClass ? ` — ${result.studentClass}` : ''} • {result.examTitle}
@@ -599,7 +894,6 @@ export function TakeExamPage() {
         </div>
 
         <div className="p-6 sm:p-8">
-          {/* Save status banner */}
           {saveState === 'saving' && (
             <div className="mb-5 flex items-center justify-center gap-2 rounded-xl bg-slate-100 px-4 py-2.5 text-sm font-bold text-slate-600">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -637,7 +931,7 @@ export function TakeExamPage() {
             <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4 text-center">
               <XCircle className="mx-auto h-5 w-5 text-rose-600" />
               <div className="mt-1 text-2xl font-extrabold text-rose-800">{result.wrongCount}</div>
-              <div className="text-xs font-bold text-rose-700">إجابات خاطئة</div>
+              <div className="text-xs font-bold text-rose-700">إجابات خاطئة / جزئية</div>
             </div>
             <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-center">
               <AlertCircle className="mx-auto h-5 w-5 text-amber-600" />
