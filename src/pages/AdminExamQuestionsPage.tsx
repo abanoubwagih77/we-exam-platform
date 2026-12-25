@@ -75,6 +75,7 @@ export function AdminExamQuestionsPage() {
   const [qType, setQType] = useState<QuestionType>('mcq')
   const [prompt, setPrompt] = useState('')
   const [code, setCode] = useState('')
+  const [imageUrl, setImageUrl] = useState('')
   const [options, setOptions] = useState<QuestionOption[]>(createDefaultMcqOptions())
   const [correctOptionId, setCorrectOptionId] = useState<string>('')
   const [pairs, setPairs] = useState<MatchPair[]>(createDefaultMatchPairs())
@@ -130,6 +131,7 @@ export function AdminExamQuestionsPage() {
     setQType('mcq')
     setPrompt('')
     setCode('')
+    setImageUrl('')
     setOptions(initialOptions)
     setCorrectOptionId(initialOptions[0].id)
     setPairs(createDefaultMatchPairs())
@@ -150,6 +152,7 @@ export function AdminExamQuestionsPage() {
     setQType(q.type)
     setPrompt(q.prompt)
     setCode(q.code ?? '')
+    setImageUrl(q.imageUrl ?? '')
     if (q.type === 'true_false') {
       setOptions(createTrueFalseOptions())
       setCorrectOptionId(q.correctOptionId ?? TRUE_OPTION_ID)
@@ -254,6 +257,7 @@ export function AdminExamQuestionsPage() {
         type: 'true_false',
         prompt: trimmedPrompt,
         code: code.trim() ? code : undefined,
+        imageUrl: imageUrl.trim() || undefined,
         options: createTrueFalseOptions(),
         correctOptionId: correctOptionId === FALSE_OPTION_ID ? FALSE_OPTION_ID : TRUE_OPTION_ID,
         points: parsedPoints,
@@ -275,6 +279,7 @@ export function AdminExamQuestionsPage() {
         type: 'match',
         prompt: trimmedPrompt,
         code: code.trim() ? code : undefined,
+        imageUrl: imageUrl.trim() || undefined,
         pairs: cleanedPairs,
         points: parsedPoints,
         timerSeconds: parsedTimer ? Math.round(parsedTimer) : undefined,
@@ -294,6 +299,7 @@ export function AdminExamQuestionsPage() {
         type: 'complete',
         prompt: trimmedPrompt,
         code: code.trim() ? code : undefined,
+        imageUrl: imageUrl.trim() || undefined,
         acceptedAnswers: accepted,
         points: parsedPoints,
         timerSeconds: parsedTimer ? Math.round(parsedTimer) : undefined,
@@ -314,6 +320,7 @@ export function AdminExamQuestionsPage() {
         type: qType,
         prompt: trimmedPrompt,
         code: code.trim() ? code : undefined,
+        imageUrl: imageUrl.trim() || undefined,
         options: cleanedOptions,
         correctOptionId,
         points: parsedPoints,
@@ -632,6 +639,16 @@ export function AdminExamQuestionsPage() {
 
               {q.code && <CodeBlock code={q.code} className="mt-3" />}
 
+              {q.imageUrl && (
+                <div className="mt-3 flex justify-center">
+                  <img
+                    src={q.imageUrl}
+                    alt="Exam diagram"
+                    className="max-h-60 rounded-xl border border-slate-200 bg-white p-2 object-contain"
+                  />
+                </div>
+              )}
+
               {q.type === 'match' ? (
                 <div className="mt-4 space-y-2" dir="ltr">
                   {(q.pairs ?? []).map((pair, pairIdx) => (
@@ -772,6 +789,22 @@ export function AdminExamQuestionsPage() {
                   onChange={(e) => setCode(e.target.value)}
                   placeholder="// Paste code snippet here (optional)..."
                   className="font-code w-full rounded-xl border border-slate-300 bg-slate-950 p-3 text-sm text-emerald-100 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                />
+              </div>
+
+              {/* Optional Image URL */}
+              <div>
+                <label className="mb-1.5 block text-sm font-bold text-slate-700">
+                  رابط صورة / شكل توضيحي{' '}
+                  <span className="text-xs font-normal text-slate-400">(اختياري)</span>
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="/exam-figures/diagram.png or https://..."
+                  className="font-en min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
                 />
               </div>
 

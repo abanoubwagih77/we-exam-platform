@@ -130,6 +130,16 @@ export function ReviewList({ answers }: { answers: StudentAnswerRecord[] }) {
 
                 {record.code && <CodeBlock code={record.code} className="mt-3" />}
 
+                {record.imageUrl && (
+                  <div className="mt-3 flex justify-center">
+                    <img
+                      src={record.imageUrl}
+                      alt="Exam diagram"
+                      className="max-h-64 rounded-xl border border-slate-200 bg-white p-2 object-contain"
+                    />
+                  </div>
+                )}
+
                 {record.questionType === 'match' ? (
                   <div className="mt-4 space-y-2.5" dir="ltr">
                     {(record.pairs ?? []).map((pair, pairIdx) => {

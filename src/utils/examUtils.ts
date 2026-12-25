@@ -72,10 +72,11 @@ export function prepareExamQuestions(exam: Exam): Question[] {
       base.options = shuffleArray(base.options)
     }
     if (base.type === 'match' && base.pairs && base.pairs.length > 0) {
+      const rightPool = [...base.pairs.map((p) => p.right), ...(base.distractors ?? [])]
       if (exam.shuffleOptions && base.pairs.length > 1) {
         base.pairs = shuffleArray(base.pairs)
       }
-      base.shuffledRightOptions = shuffleArray(base.pairs.map((p) => p.right))
+      base.shuffledRightOptions = shuffleArray(rightPool)
     }
     return base
   })
@@ -136,6 +137,7 @@ export function gradeQuestion(
     questionType: question.type,
     prompt: question.prompt,
     code: question.code,
+    imageUrl: question.imageUrl,
     options: question.options ? question.options.map((opt) => ({ ...opt })) : undefined,
     correctOptionId: question.correctOptionId,
     pairs: question.pairs ? question.pairs.map((p) => ({ ...p })) : undefined,
@@ -323,8 +325,10 @@ interface RawImportedQuestion {
   type?: string
   prompt?: string
   code?: string
+  imageUrl?: string
   options?: Array<string | { id?: string; text?: string }>
   pairs?: Array<{ id?: string; left?: string; right?: string }>
+  distractors?: string[]
   correctIndex?: number
   correctAnswer?: string | boolean
   correctOptionId?: string
@@ -383,6 +387,8 @@ export function parseBulkQuestionsJson(rawJson: string): {
         : undefined
 
     const code = typeof item.code === 'string' && item.code.trim() ? item.code : undefined
+    const imageUrl =
+      typeof item.imageUrl === 'string' && item.imageUrl.trim() ? item.imageUrl.trim() : undefined
     const explanation =
       typeof item.explanation === 'string' && item.explanation.trim()
         ? item.explanation.trim()
@@ -417,12 +423,18 @@ export function parseBulkQuestionsJson(rawJson: string): {
           ? item.points
           : pairs.length
 
+      const distractors = Array.isArray(item.distractors)
+        ? item.distractors.filter((d): d is string => typeof d === 'string').map((d) => d.trim()).filter(Boolean)
+        : undefined
+
       normalized.push({
         id: generateId(),
         type,
         prompt,
         code,
+        imageUrl,
         pairs,
+        ...(distractors && distractors.length > 0 ? { distractors } : {}),
         points,
         timerSeconds,
         explanation,
@@ -471,6 +483,7 @@ export function parseBulkQuestionsJson(rawJson: string): {
         type,
         prompt,
         code,
+        imageUrl,
         options,
         correctOptionId,
         points,
@@ -511,6 +524,7 @@ export function parseBulkQuestionsJson(rawJson: string): {
         type,
         prompt,
         code,
+        imageUrl,
         acceptedAnswers,
         points,
         timerSeconds,
@@ -576,6 +590,7 @@ export function parseBulkQuestionsJson(rawJson: string): {
       type,
       prompt,
       code,
+      imageUrl,
       options,
       correctOptionId,
       points,

@@ -655,6 +655,16 @@ export function TakeExamPage() {
 
           {currentQuestion.code && <CodeBlock code={currentQuestion.code} className="mt-5" />}
 
+          {currentQuestion.imageUrl && (
+            <div className="mt-5 flex justify-center">
+              <img
+                src={currentQuestion.imageUrl}
+                alt="Exam diagram"
+                className="max-h-72 rounded-xl border border-slate-200 bg-white p-2 object-contain shadow-xs"
+              />
+            </div>
+          )}
+
           <div className="mt-6">
             {currentQuestion.type === 'match' ? (
               <div className="space-y-3" dir="ltr">

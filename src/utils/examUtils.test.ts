@@ -274,16 +274,19 @@ describe('parseBulkQuestionsJson', () => {
           { left: '<img>', right: 'Image' },
           { left: '<p>', right: 'Paragraph' },
         ],
+        distractors: ['Table'],
       },
     ])
     const parsed = parseBulkQuestionsJson(raw)
     expect(parsed.error).toBeUndefined()
     expect(parsed.questions[0].type).toBe('match')
     expect(parsed.questions[0].points).toBe(4)
+    expect(parsed.questions[0].distractors).toEqual(['Table'])
 
     const prepared = prepareExamQuestions(makeExam(parsed.questions))
     const q = prepared[0]
-    expect(q.shuffledRightOptions).toHaveLength(4)
+    expect(q.shuffledRightOptions).toHaveLength(5)
+    expect(q.shuffledRightOptions).toContain('Table')
 
     const [p1, p2, p3, p4] = q.pairs!
     const full = gradeQuestion(q, {

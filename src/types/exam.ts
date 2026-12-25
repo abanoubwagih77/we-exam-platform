@@ -18,9 +18,11 @@ export interface Question {
   type: QuestionType
   prompt: string
   code?: string
+  imageUrl?: string
   options?: QuestionOption[]
   correctOptionId?: string
   pairs?: MatchPair[]
+  distractors?: string[]
   shuffledRightOptions?: string[]
   acceptedAnswers?: string[]
   points: number
@@ -63,6 +65,7 @@ export interface StudentAnswerRecord {
   questionType: QuestionType
   prompt: string
   code?: string
+  imageUrl?: string
   options?: QuestionOption[]
   correctOptionId?: string
   pairs?: MatchPair[]
