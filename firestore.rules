@@ -1,0 +1,25 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // الامتحانات:
+    // - الطالب يقرأ فقط الامتحانات المفتوحة (isActive == true)
+    // - الأدمن المسجّل (Firebase Auth) يقرأ ويعدل ويحذف جميع الامتحانات
+    match /exams/{examId} {
+      allow read: if resource.data.isActive == true || request.auth != null;
+      allow create, update, delete: if request.auth != null;
+    }
+
+    // تسليمات الطلبة والدرجات:
+    // - أي طالب يمكنه إرسال نتيجته فقط (create) بدون قراءة نتائج الآخرين
+    // - الأدمن المسجّل فقط يمكنه قراءة وحذف النتائج
+    match /submissions/{submissionId} {
+      allow create: if request.resource.data.examId is string
+                    && request.resource.data.studentName is string
+                    && request.resource.data.studentName.size() >= 2
+                    && request.resource.data.submittedAt is number;
+      allow read, delete: if request.auth != null;
+      allow update: if false;
+    }
+  }
+}
