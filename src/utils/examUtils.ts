@@ -2,6 +2,7 @@ import type {
   Exam,
   MatchPair,
   Question,
+  QuestionAnalyticsItem,
   QuestionOption,
   QuestionType,
   StudentAnswerRecord,
@@ -11,6 +12,7 @@ import type {
 
 export const TRUE_OPTION_ID = 'opt-true'
 export const FALSE_OPTION_ID = 'opt-false'
+export const DEFAULT_CLASSES = ['A1', 'A2']
 
 export function createTrueFalseOptions(): QuestionOption[] {
   return [
@@ -28,6 +30,129 @@ export function generateId(): string {
 
 export function roundPoints(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+export function normalizeClassName(value?: string): string {
+  return (value ?? '').trim().replace(/\s+/g, '').toUpperCase()
+}
+
+export function getExamMaxHelpers(exam: Pick<Exam, 'maxHelpers'>): number {
+  if (typeof exam.maxHelpers === 'number' && Number.isFinite(exam.maxHelpers)) {
+    return Math.max(0, Math.round(exam.maxHelpers))
+  }
+  return 5
+}
+
+export function getExamMaxViolations(exam: Pick<Exam, 'maxTabSwitchViolations'>): number {
+  if (
+    typeof exam.maxTabSwitchViolations === 'number' &&
+    Number.isFinite(exam.maxTabSwitchViolations)
+  ) {
+    return Math.max(0, Math.round(exam.maxTabSwitchViolations))
+  }
+  return 3
+}
+
+/**
+ * Generates a deterministic, Firestore-safe document ID from examId + studentName + class.
+ * Uses FNV-1a 32-bit hashing so Arabic names and spaces are safely encoded.
+ */
+export function buildSessionId(examId: string, studentName: string, studentClass: string): string {
+  const safeExam = examId.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const key = `${examId}::${studentName.trim().replace(/\s+/g, ' ').toLowerCase()}::${normalizeClassName(studentClass)}`
+  let hash = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0')
+  return `${safeExam}__${hex}_${key.length}`
+}
+
+/**
+ * Picks up to 2 random wrong option IDs for 50/50 lifeline elimination.
+ * Only applies to mcq / essay_mcq questions with 3+ choices.
+ */
+export function pickFiftyFiftyEliminations(question: Question): string[] {
+  if (question.type !== 'mcq' && question.type !== 'essay_mcq') return []
+  const options = question.options ?? []
+  if (options.length < 3 || !question.correctOptionId) return []
+  const wrongIds = options.filter((o) => o.id !== question.correctOptionId).map((o) => o.id)
+  if (wrongIds.length === 0) return []
+  const countToEliminate = options.length >= 4 ? 2 : 1
+  return shuffleArray(wrongIds).slice(0, countToEliminate)
+}
+
+export function rankSubmissions(submissions: Submission[]): Submission[] {
+  return [...submissions].sort((a, b) => {
+    if (b.percentage !== a.percentage) return b.percentage - a.percentage
+    if (b.earnedPoints !== a.earnedPoints) return b.earnedPoints - a.earnedPoints
+    if (a.totalTimeSeconds !== b.totalTimeSeconds) return a.totalTimeSeconds - b.totalTimeSeconds
+    return a.submittedAt - b.submittedAt
+  })
+}
+
+function getQuestionCorrectSummary(question: Question): string {
+  if (question.type === 'complete') {
+    return (question.acceptedAnswers ?? []).join(' / ')
+  }
+  if (question.type === 'match') {
+    return (question.pairs ?? []).map((p) => `${p.left} → ${p.right}`).join(' | ')
+  }
+  const opt = (question.options ?? []).find((o) => o.id === question.correctOptionId)
+  return opt?.text ?? ''
+}
+
+export function computeQuestionAnalytics(
+  exam: Exam,
+  submissions: Submission[]
+): QuestionAnalyticsItem[] {
+  const statsMap = new Map<
+    string,
+    { attempts: number; correctCount: number; incorrectCount: number }
+  >()
+
+  for (const sub of submissions) {
+    for (const ans of sub.answers) {
+      const entry = statsMap.get(ans.questionId) ?? {
+        attempts: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+      }
+      entry.attempts += 1
+      if (ans.isCorrect) {
+        entry.correctCount += 1
+      } else {
+        entry.incorrectCount += 1
+      }
+      statsMap.set(ans.questionId, entry)
+    }
+  }
+
+  const items: QuestionAnalyticsItem[] = exam.questions.map((q, idx) => {
+    const entry = statsMap.get(q.id) ?? { attempts: 0, correctCount: 0, incorrectCount: 0 }
+    const errorRate =
+      entry.attempts > 0 ? Math.round((entry.incorrectCount / entry.attempts) * 100) : 0
+    return {
+      questionId: q.id,
+      index: idx + 1,
+      prompt: q.prompt,
+      questionType: q.type,
+      code: q.code,
+      imageUrl: q.imageUrl,
+      attempts: entry.attempts,
+      correctCount: entry.correctCount,
+      incorrectCount: entry.incorrectCount,
+      errorRate,
+      correctSummary: getQuestionCorrectSummary(q),
+    }
+  })
+
+  return items.sort((a, b) => {
+    if (b.errorRate !== a.errorRate) return b.errorRate - a.errorRate
+    if (b.incorrectCount !== a.incorrectCount) return b.incorrectCount - a.incorrectCount
+    return a.index - b.index
+  })
 }
 
 export function shuffleArray<T>(arr: T[]): T[] {
@@ -169,7 +294,12 @@ export function buildSubmission(
   studentName: string,
   studentClass: string | undefined,
   answers: StudentAnswerRecord[],
-  overrideTotalTimeSeconds?: number
+  overrideTotalTimeSeconds?: number,
+  meta?: {
+    helpersUsed?: number
+    tabSwitchViolations?: number
+    autoSubmittedForViolation?: boolean
+  }
 ): Omit<Submission, 'id'> {
   let totalPoints = 0
   let earnedPoints = 0
@@ -213,6 +343,11 @@ export function buildSubmission(
       typeof overrideTotalTimeSeconds === 'number'
         ? Math.max(0, Math.round(overrideTotalTimeSeconds))
         : totalTimeSeconds,
+    ...(typeof meta?.helpersUsed === 'number' ? { helpersUsed: meta.helpersUsed } : {}),
+    ...(typeof meta?.tabSwitchViolations === 'number'
+      ? { tabSwitchViolations: meta.tabSwitchViolations }
+      : {}),
+    ...(meta?.autoSubmittedForViolation ? { autoSubmittedForViolation: true } : {}),
     submittedAt: Date.now(),
   }
 }
@@ -249,6 +384,16 @@ export function formatDateTimeAr(timestamp: number): string {
   }).format(new Date(timestamp))
 }
 
+export function formatRelativeTimeAr(timestamp: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000))
+  if (diffSec < 15) return 'الآن'
+  if (diffSec < 60) return `منذ ${diffSec} ثانية`
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `منذ ${diffMin} دقيقة`
+  const diffHour = Math.floor(diffMin / 60)
+  return `منذ ${diffHour} ساعة`
+}
+
 function escapeCsvCell(value: string | number | undefined): string {
   const str = value === undefined || value === null ? '' : String(value)
   if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
@@ -259,6 +404,7 @@ function escapeCsvCell(value: string | number | undefined): string {
 
 export function buildSubmissionsCsv(submissions: Submission[]): string {
   const headers = [
+    'الترتيب',
     'اسم الطالب',
     'الفصل / المجموعة',
     'الامتحان',
@@ -268,11 +414,14 @@ export function buildSubmissionsCsv(submissions: Submission[]): string {
     'إجابات صحيحة',
     'إجابات خاطئة',
     'بدون إجابة',
+    'المساعدات المستخدمة',
+    'محاولات الخروج',
     'الوقت المستغرق (ثانية)',
     'تاريخ التسليم',
   ]
 
-  const rows = submissions.map((s) => [
+  const rows = submissions.map((s, idx) => [
+    idx + 1,
     s.studentName,
     s.studentClass ?? '',
     s.examTitle,
@@ -282,6 +431,8 @@ export function buildSubmissionsCsv(submissions: Submission[]): string {
     s.correctCount,
     s.wrongCount,
     s.unansweredCount,
+    s.helpersUsed ?? 0,
+    s.tabSwitchViolations ?? 0,
     s.totalTimeSeconds,
     new Date(s.submittedAt).toLocaleString('en-GB'),
   ])
@@ -424,7 +575,10 @@ export function parseBulkQuestionsJson(rawJson: string): {
           : pairs.length
 
       const distractors = Array.isArray(item.distractors)
-        ? item.distractors.filter((d): d is string => typeof d === 'string').map((d) => d.trim()).filter(Boolean)
+        ? item.distractors
+            .filter((d): d is string => typeof d === 'string')
+            .map((d) => d.trim())
+            .filter(Boolean)
         : undefined
 
       normalized.push({
@@ -641,6 +795,7 @@ export const BULK_JSON_TEMPLATE = JSON.stringify(
         { left: '<img>', right: 'Display image' },
         { left: '<table>', right: 'Structured tabular data' },
       ],
+      distractors: ['Ordered list'],
       points: 4,
     },
     {

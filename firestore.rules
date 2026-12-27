@@ -2,23 +2,43 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // إعدادات المنصة العامة (مثل قائمة الفصول A1, A2...)
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
     // الامتحانات:
-    // - الطالب يقرأ فقط الامتحانات المفتوحة (isActive == true)
+    // - الطالب يقرأ الامتحانات المفتوحة للحل أو المتاحة للمذاكرة أو لوحة الأوائل
     // - الأدمن المسجّل (Firebase Auth) يقرأ ويعدل ويحذف جميع الامتحانات
     match /exams/{examId} {
-      allow read: if resource.data.isActive == true || request.auth != null;
+      allow read: if resource.data.isActive == true
+                  || resource.data.showAnswersPublic == true
+                  || resource.data.showLeaderboardPublic == true
+                  || request.auth != null;
       allow create, update, delete: if request.auth != null;
     }
 
+    // جلسات الامتحان المباشرة (للمراقبة الحية داخل لوحة الأدمن):
+    match /active_sessions/{sessionId} {
+      allow get: if true;
+      allow list, delete: if request.auth != null;
+      allow create, update: if request.resource.data.examId is string
+                            && request.resource.data.studentName is string
+                            && request.resource.data.studentName.size() >= 2;
+    }
+
     // تسليمات الطلبة والدرجات:
-    // - أي طالب يمكنه إرسال نتيجته فقط (create) بدون قراءة نتائج الآخرين
-    // - الأدمن المسجّل فقط يمكنه قراءة وحذف النتائج
+    // - أي طالب يمكنه إرسال نتيجته فقط (create)
+    // - قراءة النتائج: الأدمن دائماً، والطلبة فقط إذا كان المعلم فعّل لوحة الأوائل لهذا الامتحان
     match /submissions/{submissionId} {
       allow create: if request.resource.data.examId is string
                     && request.resource.data.studentName is string
                     && request.resource.data.studentName.size() >= 2
                     && request.resource.data.submittedAt is number;
-      allow read, delete: if request.auth != null;
+      allow read: if request.auth != null
+                  || get(/databases/$(database)/documents/exams/$(resource.data.examId)).data.showLeaderboardPublic == true;
+      allow delete: if request.auth != null;
       allow update: if false;
     }
   }

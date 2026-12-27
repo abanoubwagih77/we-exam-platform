@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  BookOpen,
   Clock,
   Copy,
   Edit3,
@@ -10,7 +11,10 @@ import {
   Loader2,
   LogOut,
   Plus,
+  ShieldAlert,
+  Sparkles,
   Trash2,
+  Trophy,
   Users,
   X,
 } from 'lucide-react'
@@ -24,11 +28,22 @@ import {
   deleteExam,
   getAllExams,
   getAllSubmissions,
+  getPlatformSettings,
+  savePlatformClasses,
   toggleExamActive,
   updateExam,
 } from '../services/examService'
 import type { Exam, ExamFormInput, Submission } from '../types/exam'
-import { formatDateTimeAr, getExamDurationLabel, getExamTimerMode, getExamTotalPoints } from '../utils/examUtils'
+import {
+  DEFAULT_CLASSES,
+  formatDateTimeAr,
+  getExamDurationLabel,
+  getExamMaxHelpers,
+  getExamMaxViolations,
+  getExamTimerMode,
+  getExamTotalPoints,
+  normalizeClassName,
+} from '../utils/examUtils'
 
 const EMPTY_FORM: ExamFormInput = {
   title: '',
@@ -41,6 +56,10 @@ const EMPTY_FORM: ExamFormInput = {
   shuffleQuestions: true,
   shuffleOptions: true,
   showReviewAfterSubmit: true,
+  maxHelpers: 5,
+  maxTabSwitchViolations: 3,
+  showAnswersPublic: false,
+  showLeaderboardPublic: false,
 }
 
 export function AdminDashboardPage({ user }: { user: AdminUser }) {
@@ -48,6 +67,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
 
   const [exams, setExams] = useState<Exam[]>([])
   const [submissions, setSubmissions] = useState<Submission[]>([])
+  const [classes, setClasses] = useState<string[]>(DEFAULT_CLASSES)
   const [loading, setLoading] = useState(true)
   const [togglingId, setTogglingId] = useState<string | null>(null)
 
@@ -57,15 +77,25 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
+  const [classesModalOpen, setClassesModalOpen] = useState(false)
+  const [draftClasses, setDraftClasses] = useState<string[]>(DEFAULT_CLASSES)
+  const [newClassInput, setNewClassInput] = useState('')
+  const [savingClasses, setSavingClasses] = useState(false)
+
   const [deleteTarget, setDeleteTarget] = useState<Exam | null>(null)
   const [deleting, setDeleting] = useState(false)
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true)
-      const [examList, subList] = await Promise.all([getAllExams(), getAllSubmissions()])
+      const [examList, subList, settings] = await Promise.all([
+        getAllExams(),
+        getAllSubmissions(),
+        getPlatformSettings(),
+      ])
       setExams(examList)
       setSubmissions(subList)
+      setClasses(settings.classes)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'تعذّر تحميل البيانات', 'error')
     } finally {
@@ -107,6 +137,10 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
       shuffleQuestions: exam.shuffleQuestions,
       shuffleOptions: exam.shuffleOptions,
       showReviewAfterSubmit: exam.showReviewAfterSubmit,
+      maxHelpers: getExamMaxHelpers(exam),
+      maxTabSwitchViolations: getExamMaxViolations(exam),
+      showAnswersPublic: Boolean(exam.showAnswersPublic),
+      showLeaderboardPublic: Boolean(exam.showLeaderboardPublic),
     })
     setFormError(null)
     setModalOpen(true)
@@ -142,6 +176,10 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
           shuffleQuestions: form.shuffleQuestions,
           shuffleOptions: form.shuffleOptions,
           showReviewAfterSubmit: form.showReviewAfterSubmit,
+          maxHelpers: Math.max(0, Math.round(form.maxHelpers ?? 5)),
+          maxTabSwitchViolations: Math.max(0, Math.round(form.maxTabSwitchViolations ?? 3)),
+          showAnswersPublic: Boolean(form.showAnswersPublic),
+          showLeaderboardPublic: Boolean(form.showLeaderboardPublic),
         })
         showToast('تم تحديث إعدادات الامتحان بنجاح')
       } else {
@@ -157,15 +195,34 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
     }
   }
 
-  async function handleToggleActive(exam: Exam) {
-    const nextState = !exam.isActive
-    setTogglingId(exam.id)
+  async function handleToggleField(
+    exam: Exam,
+    field: 'isActive' | 'showAnswersPublic' | 'showLeaderboardPublic'
+  ) {
+    const nextValue = !Boolean(exam[field])
+    setTogglingId(`${exam.id}-${field}`)
     try {
-      await toggleExamActive(exam.id, nextState)
-      setExams((prev) => prev.map((e) => (e.id === exam.id ? { ...e, isActive: nextState } : e)))
-      showToast(nextState ? 'تم فتح الامتحان للطلبة' : 'تم إغلاق الامتحان', 'info')
+      if (field === 'isActive') {
+        await toggleExamActive(exam.id, nextValue)
+      } else {
+        await updateExam(exam.id, { [field]: nextValue })
+      }
+      setExams((prev) => prev.map((e) => (e.id === exam.id ? { ...e, [field]: nextValue } : e)))
+      if (field === 'isActive') {
+        showToast(nextValue ? 'تم فتح الامتحان للطلبة' : 'تم إغلاق الامتحان', 'info')
+      } else if (field === 'showAnswersPublic') {
+        showToast(
+          nextValue ? 'تم تفعيل وضع المذاكرة (إظهار الإجابات للطلبة)' : 'تم إخفاء الإجابات عن الطلبة',
+          'info'
+        )
+      } else {
+        showToast(
+          nextValue ? 'تم إظهار لوحة الأوائل للطلبة' : 'تم إخفاء لوحة الأوائل عن الطلبة',
+          'info'
+        )
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'فشل تغيير حالة الامتحان', 'error')
+      showToast(err instanceof Error ? err.message : 'فشل تحديث الإعداد', 'error')
     } finally {
       setTogglingId(null)
     }
@@ -187,6 +244,32 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
     }
   }
 
+  function handleAddDraftClass() {
+    const norm = normalizeClassName(newClassInput)
+    if (!norm) return
+    if (draftClasses.includes(norm)) {
+      setNewClassInput('')
+      return
+    }
+    setDraftClasses((prev) => [...prev, norm])
+    setNewClassInput('')
+  }
+
+  async function handleSaveClasses() {
+    if (draftClasses.length === 0) return
+    setSavingClasses(true)
+    try {
+      const saved = await savePlatformClasses(draftClasses)
+      setClasses(saved)
+      setClassesModalOpen(false)
+      showToast('تم حفظ قائمة الفصول بنجاح')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذّر حفظ الفصول', 'error')
+    } finally {
+      setSavingClasses(false)
+    }
+  }
+
   async function copyText(text: string, message: string) {
     try {
       await navigator.clipboard.writeText(text)
@@ -203,11 +286,25 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">لوحة تحكم المعلم</h1>
           <p className="mt-1 text-sm text-slate-500">
-            مسجل الدخول كـ <span className="font-bold text-slate-700">{user.username}</span>
+            مسجل الدخول كـ <span className="font-bold text-slate-700">{user.username}</span> •
+            الفصول: <span className="font-bold text-violet-700">{classes.join(', ')}</span>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setDraftClasses(classes)
+              setNewClassInput('')
+              setClassesModalOpen(true)
+            }}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-bold text-slate-700 transition hover:border-violet-300 hover:text-violet-700"
+          >
+            <Users className="h-4 w-4" />
+            <span>إدارة الفصول</span>
+          </button>
+
           <button
             type="button"
             onClick={() => copyText(window.location.origin, 'تم نسخ لينك بوابة الطلبة')}
@@ -277,10 +374,6 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
               <FolderPlus className="h-8 w-8" />
             </div>
             <h3 className="mt-5 text-lg font-extrabold text-slate-900">لا توجد امتحانات بعد</h3>
-            <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
-              المنصة فارغة وجاهزة لإنشاء أول امتحان. أنشئ أي عدد من الامتحانات، أضف أسئلتك
-              بالإنجليزية، وتحكم في فتح أو إغلاق كل امتحان بضغطة زر.
-            </p>
             <button
               type="button"
               onClick={openCreateModal}
@@ -296,14 +389,13 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
               const totalPoints = getExamTotalPoints(exam)
               const subCount = submissionCounts.get(exam.id) ?? 0
               const directUrl = `${window.location.origin}/exam/${exam.id}`
-              const isToggling = togglingId === exam.id
 
               return (
                 <article
                   key={exam.id}
                   className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-violet-200"
                 >
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700 ring-1 ring-violet-200">
@@ -333,49 +425,77 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                         <p className="mt-1 text-sm text-slate-500">{exam.description}</p>
                       )}
 
-                      <div className="mt-3 flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600">
-                        <span>{exam.questions.length} سؤال</span>
+                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-bold text-slate-600">
+                        <span>{exam.questions.length} بند</span>
                         <span>{totalPoints} درجة</span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5 text-slate-400" />
                           {getExamDurationLabel(exam)}
                         </span>
+                        <span className="inline-flex items-center gap-1 text-amber-700">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {getExamMaxHelpers(exam)} مساعدات
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-rose-700">
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          {getExamMaxViolations(exam) > 0
+                            ? `حد الخروج: ${getExamMaxViolations(exam)}`
+                            : 'مراقبة فقط'}
+                        </span>
                         <span className="text-indigo-700">{subCount} تسليم</span>
-                        {exam.shuffleQuestions && (
-                          <span className="text-violet-700">ترتيب أسئلة عشوائي</span>
-                        )}
+                      </div>
+
+                      {/* Quick visibility toggles row */}
+                      <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={togglingId === `${exam.id}-isActive`}
+                          onClick={() => void handleToggleField(exam, 'isActive')}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition disabled:opacity-60 ${
+                            exam.isActive
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                          }`}
+                        >
+                          <span>{exam.isActive ? 'إغلاق الامتحان' : 'فتح الامتحان للحل'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={togglingId === `${exam.id}-showAnswersPublic`}
+                          onClick={() => void handleToggleField(exam, 'showAnswersPublic')}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition disabled:opacity-60 ${
+                            exam.showAnswersPublic
+                              ? 'bg-teal-600 text-white hover:bg-teal-700'
+                              : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-teal-50 hover:text-teal-700'
+                          }`}
+                        >
+                          <BookOpen className="h-3.5 w-3.5" />
+                          <span>
+                            {exam.showAnswersPublic ? 'إجابات المذاكرة: مفعّلة' : 'تفعيل المذاكرة (الإجابات)'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={togglingId === `${exam.id}-showLeaderboardPublic`}
+                          onClick={() => void handleToggleField(exam, 'showLeaderboardPublic')}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition disabled:opacity-60 ${
+                            exam.showLeaderboardPublic
+                              ? 'bg-amber-500 text-white hover:bg-amber-600'
+                              : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-amber-50 hover:text-amber-800'
+                          }`}
+                        >
+                          <Trophy className="h-3.5 w-3.5" />
+                          <span>
+                            {exam.showLeaderboardPublic ? 'لوحة الأوائل: ظاهرة للطلبة' : 'إظهار الأوائل للطلبة'}
+                          </span>
+                        </button>
                       </div>
                     </div>
 
-                    {/* Controls */}
+                    {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                      {/* Toggle switch */}
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={exam.isActive}
-                        disabled={isToggling}
-                        onClick={() => void handleToggleActive(exam)}
-                        className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-extrabold transition disabled:opacity-60 ${
-                          exam.isActive
-                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                            : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`relative inline-flex h-4 w-7 items-center rounded-full transition ${
-                            exam.isActive ? 'bg-white/30' : 'bg-slate-400/50'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
-                              exam.isActive ? '-translate-x-3.5' : '-translate-x-0.5'
-                            }`}
-                          />
-                        </span>
-                        <span>{exam.isActive ? 'إغلاق' : 'فتح الامتحان'}</span>
-                      </button>
-
                       <Link
                         to={`/admin/exams/${exam.id}`}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-violet-700 px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-violet-800"
@@ -389,7 +509,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                         className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-700 transition hover:bg-indigo-100"
                       >
                         <BarChart3 className="h-4 w-4" />
-                        <span>النتائج ({subCount})</span>
+                        <span>النتائج والمراقبة ({subCount})</span>
                       </Link>
 
                       <button
@@ -427,6 +547,93 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
         )}
       </section>
 
+      {/* Manage Classes Modal */}
+      {classesModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl ring-1 ring-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <h3 className="text-lg font-extrabold text-slate-900">إدارة الفصول</h3>
+              <button
+                type="button"
+                onClick={() => setClassesModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-500">
+              تظهر هذه الفصول في قائمة اختيار الطالب قبل بدء الامتحان، وتُستخدم لتصفية النتائج وترتيب
+              الأوائل.
+            </p>
+
+            <div className="mt-4 flex gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={newClassInput}
+                onChange={(e) => setNewClassInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleAddDraftClass()
+                  }
+                }}
+                placeholder="e.g. A3 or B1"
+                className="font-en min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3.5 text-sm font-bold uppercase outline-none focus:border-violet-600"
+              />
+              <button
+                type="button"
+                onClick={handleAddDraftClass}
+                className="rounded-xl bg-violet-700 px-4 py-2 text-sm font-extrabold text-white hover:bg-violet-800"
+              >
+                إضافة
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              {draftClasses.map((cls) => (
+                <span
+                  key={cls}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 px-3 py-1.5 font-code text-sm font-extrabold text-violet-800 ring-1 ring-violet-200"
+                >
+                  <span>{cls}</span>
+                  {draftClasses.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftClasses((prev) => prev.filter((c) => c !== cls))}
+                      className="rounded-full p-0.5 text-violet-500 hover:bg-violet-200 hover:text-rose-700"
+                      title="حذف الفصل"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClassesModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={savingClasses || draftClasses.length === 0}
+                onClick={() => void handleSaveClasses()}
+                className="inline-flex items-center gap-2 rounded-xl bg-violet-700 px-5 py-2.5 text-sm font-extrabold text-white hover:bg-violet-800 disabled:opacity-60"
+              >
+                {savingClasses && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>حفظ الفصول</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Create / Edit Exam Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
@@ -454,7 +661,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                   required
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder="مثال: امتحان البرمجة - النموذج الأول"
+                  placeholder="مثال: Mock Exam 1 — ICT Specialization"
                   className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
                 />
               </div>
@@ -467,7 +674,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                   type="text"
                   value={form.subject}
                   onChange={(e) => setForm({ ...form, subject: e.target.value })}
-                  placeholder="مثال: Programming / Python"
+                  placeholder="مثال: ICT Specialization"
                   className="min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
                 />
               </div>
@@ -513,7 +720,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                       onChange={(e) =>
                         setForm({ ...form, examDurationMinutes: Number(e.target.value) })
                       }
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600"
                     />
                   </div>
                 ) : (
@@ -530,10 +737,44 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                       onChange={(e) =>
                         setForm({ ...form, defaultQuestionTimerSeconds: Number(e.target.value) })
                       }
-                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold outline-none focus:border-violet-600"
                     />
                   </div>
                 )}
+              </div>
+
+              {/* Lifelines & Anti-cheat settings */}
+              <div className="grid gap-3 rounded-2xl border border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-extrabold text-amber-950">
+                    عدد المساعدات 50/50
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={form.maxHelpers ?? 5}
+                    onChange={(e) => setForm({ ...form, maxHelpers: Number(e.target.value) })}
+                    className="min-h-[42px] w-full rounded-xl border border-amber-300 bg-white px-3 text-sm font-bold outline-none focus:border-violet-600"
+                  />
+                  <p className="mt-1 text-[11px] text-amber-800">0 = بدون مساعدات</p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-extrabold text-rose-950">
+                    حد الخروج قبل التسليم التلقائي
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={form.maxTabSwitchViolations ?? 3}
+                    onChange={(e) =>
+                      setForm({ ...form, maxTabSwitchViolations: Number(e.target.value) })
+                    }
+                    className="min-h-[42px] w-full rounded-xl border border-rose-300 bg-white px-3 text-sm font-bold outline-none focus:border-rose-600"
+                  />
+                  <p className="mt-1 text-[11px] text-rose-800">0 = تسجيل وتحذير فقط</p>
+                </div>
               </div>
 
               <div>
@@ -545,7 +786,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   placeholder="ملاحظات أو تعليمات بسيطة تظهر للطالب..."
-                  className="w-full rounded-xl border border-slate-300 p-3 text-sm font-medium outline-none focus:border-violet-600 focus:ring-2 focus:ring-violet-100"
+                  className="w-full rounded-xl border border-slate-300 p-3 text-sm font-medium outline-none focus:border-violet-600"
                 />
               </div>
 
@@ -566,9 +807,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                 <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-200 pt-2.5">
                   <div>
                     <div className="text-sm font-bold text-slate-800">ترتيب الاختيارات عشوائياً</div>
-                    <div className="text-xs text-slate-500">
-                      لأسئلة MCQ و Essay (لا ينطبق على True/False)
-                    </div>
+                    <div className="text-xs text-slate-500">لأسئلة MCQ و Essay و Match</div>
                   </div>
                   <input
                     type="checkbox"
@@ -581,10 +820,7 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
                 <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-200 pt-2.5">
                   <div>
                     <div className="text-sm font-bold text-slate-800">
-                      السماح بمراجعة الإجابات بعد التسليم
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      يعرض للطالب إجابته والإجابة الصحيحة فوراً
+                      مراجعة الطالب لإجاباته بعد التسليم
                     </div>
                   </div>
                   <input
@@ -597,10 +833,33 @@ export function AdminDashboardPage({ user }: { user: AdminUser }) {
 
                 <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-200 pt-2.5">
                   <div>
-                    <div className="text-sm font-bold text-slate-800">فتح الامتحان للطلبة الآن</div>
-                    <div className="text-xs text-slate-500">
-                      الافتراضي مقفول حتى تنتهي من إضافة الأسئلة
+                    <div className="text-sm font-bold text-slate-800">
+                      إتاحة نموذج الإجابة للمذاكرة في البيت
                     </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.showAnswersPublic)}
+                    onChange={(e) => setForm({ ...form, showAnswersPublic: e.target.checked })}
+                    className="h-5 w-5 accent-teal-600"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-200 pt-2.5">
+                  <div>
+                    <div className="text-sm font-bold text-slate-800">إظهار لوحة الأوائل للطلبة</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.showLeaderboardPublic)}
+                    onChange={(e) => setForm({ ...form, showLeaderboardPublic: e.target.checked })}
+                    className="h-5 w-5 accent-amber-500"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-200 pt-2.5">
+                  <div>
+                    <div className="text-sm font-bold text-slate-800">فتح الامتحان للطلبة الآن</div>
                   </div>
                   <input
                     type="checkbox"

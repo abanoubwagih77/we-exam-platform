@@ -42,6 +42,10 @@ export interface Exam {
   shuffleQuestions: boolean
   shuffleOptions: boolean
   showReviewAfterSubmit: boolean
+  maxHelpers?: number
+  maxTabSwitchViolations?: number
+  showAnswersPublic?: boolean
+  showLeaderboardPublic?: boolean
   questions: Question[]
   createdAt: number
   updatedAt: number
@@ -58,6 +62,10 @@ export interface ExamFormInput {
   shuffleQuestions: boolean
   shuffleOptions: boolean
   showReviewAfterSubmit: boolean
+  maxHelpers?: number
+  maxTabSwitchViolations?: number
+  showAnswersPublic?: boolean
+  showLeaderboardPublic?: boolean
 }
 
 export interface StudentAnswerRecord {
@@ -95,5 +103,44 @@ export interface Submission {
   wrongCount: number
   unansweredCount: number
   totalTimeSeconds: number
+  helpersUsed?: number
+  tabSwitchViolations?: number
+  autoSubmittedForViolation?: boolean
   submittedAt: number
+}
+
+export interface PlatformSettings {
+  classes: string[]
+  updatedAt: number
+}
+
+export interface ActiveSession {
+  id: string
+  examId: string
+  examTitle: string
+  studentName: string
+  studentClass: string
+  status: 'in_progress' | 'submitted'
+  currentQuestionIndex: number
+  totalQuestions: number
+  answeredCount: number
+  helpersUsed: number
+  violations: number
+  startedAt: number
+  lastActiveAt: number
+  expiresAt: number
+}
+
+export interface QuestionAnalyticsItem {
+  questionId: string
+  index: number
+  prompt: string
+  questionType: QuestionType
+  code?: string
+  imageUrl?: string
+  attempts: number
+  correctCount: number
+  incorrectCount: number
+  errorRate: number
+  correctSummary: string
 }

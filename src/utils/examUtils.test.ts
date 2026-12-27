@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { Exam, Question } from '../types/exam'
 import {
+  buildSessionId,
   buildSubmission,
   buildSubmissionsCsv,
+  computeQuestionAnalytics,
   createTrueFalseOptions,
   FALSE_OPTION_ID,
   formatSeconds,
   gradeQuestion,
+  normalizeClassName,
   parseBulkQuestionsJson,
+  pickFiftyFiftyEliminations,
   prepareExamQuestions,
+  rankSubmissions,
   shuffleArray,
   stripUndefined,
   TRUE_OPTION_ID,
@@ -351,5 +356,121 @@ describe('helpers', () => {
   it('includes UTF-8 BOM in exported CSV', () => {
     const csv = buildSubmissionsCsv([])
     expect(csv.startsWith('\uFEFF')).toBe(true)
+  })
+
+  it('normalizes class names consistently', () => {
+    expect(normalizeClassName('  a 1 ')).toBe('A1')
+    expect(normalizeClassName('a2')).toBe('A2')
+    expect(normalizeClassName('')).toBe('')
+  })
+
+  it('builds deterministic Firestore-safe session IDs including Arabic names', () => {
+    const id1 = buildSessionId('mock-exam-1', 'أحمد محمد علي', 'a1')
+    const id2 = buildSessionId('mock-exam-1', '  أحمد   محمد علي ', ' A 1 ')
+    const id3 = buildSessionId('mock-exam-1', 'سارة خالد', 'A1')
+    expect(id1).toBe(id2)
+    expect(id1).not.toBe(id3)
+    expect(id1.includes('/')).toBe(false)
+  })
+
+  it('picks 2 wrong options for 50/50 lifeline without ever eliminating the correct answer', () => {
+    const mcq: Question = {
+      id: 'q-5050',
+      type: 'mcq',
+      prompt: 'Pick B',
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+        { id: 'c', text: 'C' },
+        { id: 'd', text: 'D' },
+      ],
+      correctOptionId: 'b',
+      points: 1,
+    }
+    for (let i = 0; i < 20; i++) {
+      const removed = pickFiftyFiftyEliminations(mcq)
+      expect(removed).toHaveLength(2)
+      expect(removed).not.toContain('b')
+      expect(new Set(removed).size).toBe(2)
+    }
+
+    const tf: Question = {
+      id: 'q-tf',
+      type: 'true_false',
+      prompt: 'TF?',
+      options: createTrueFalseOptions(),
+      correctOptionId: TRUE_OPTION_ID,
+      points: 1,
+    }
+    expect(pickFiftyFiftyEliminations(tf)).toEqual([])
+  })
+
+  it('ranks submissions by percentage desc, points desc, then faster time asc', () => {
+    const makeSub = (id: string, percentage: number, earnedPoints: number, totalTimeSeconds: number) => ({
+      id,
+      examId: 'e1',
+      examTitle: 'Exam',
+      studentName: id,
+      answers: [],
+      totalPoints: 10,
+      earnedPoints,
+      percentage,
+      correctCount: earnedPoints,
+      wrongCount: 10 - earnedPoints,
+      unansweredCount: 0,
+      totalTimeSeconds,
+      submittedAt: 1000,
+    })
+
+    const ranked = rankSubmissions([
+      makeSub('slow-90', 90, 9, 500),
+      makeSub('mid-70', 70, 7, 100),
+      makeSub('fast-90', 90, 9, 300),
+      makeSub('top-100', 100, 10, 600),
+    ])
+
+    expect(ranked.map((s) => s.id)).toEqual(['top-100', 'fast-90', 'slow-90', 'mid-70'])
+  })
+
+  it('computes question analytics sorted by highest error rate first', () => {
+    const q1: Question = {
+      id: 'q1',
+      type: 'true_false',
+      prompt: 'Easy',
+      options: createTrueFalseOptions(),
+      correctOptionId: TRUE_OPTION_ID,
+      points: 1,
+    }
+    const q2: Question = {
+      id: 'q2',
+      type: 'true_false',
+      prompt: 'Hard',
+      options: createTrueFalseOptions(),
+      correctOptionId: FALSE_OPTION_ID,
+      points: 1,
+    }
+    const exam = makeExam([q1, q2])
+    const subs = [
+      {
+        id: 's1',
+        ...buildSubmission(exam, 'Ali', 'A1', [
+          gradeQuestion(q1, { selectedOptionId: TRUE_OPTION_ID, timedOut: false, timeSpentSeconds: 5 }),
+          gradeQuestion(q2, { selectedOptionId: TRUE_OPTION_ID, timedOut: false, timeSpentSeconds: 5 }),
+        ]),
+      },
+      {
+        id: 's2',
+        ...buildSubmission(exam, 'Mona', 'A1', [
+          gradeQuestion(q1, { selectedOptionId: TRUE_OPTION_ID, timedOut: false, timeSpentSeconds: 5 }),
+          gradeQuestion(q2, { selectedOptionId: TRUE_OPTION_ID, timedOut: false, timeSpentSeconds: 5 }),
+        ]),
+      },
+    ]
+
+    const analytics = computeQuestionAnalytics(exam, subs)
+    expect(analytics[0].questionId).toBe('q2')
+    expect(analytics[0].errorRate).toBe(100)
+    expect(analytics[1].questionId).toBe('q1')
+    expect(analytics[1].errorRate).toBe(0)
   })
 })
